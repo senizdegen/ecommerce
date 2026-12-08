@@ -1,12 +1,9 @@
 import { getAll, getCategories } from '../services/productService.js';
-import { addToCart } from '../services/cartService.js';
-import { toggleWishlist } from '../services/wishlistService.js';
 import { productCard } from '../components/productCard.js';
-import { showToast } from '../components/toast.js';
-import { navigate } from '../core/router.js';
-import { isLoggedIn } from '../core/auth.js';
+import { bindProductGrid } from '../lib/productActions.js';
+import { escapeHtml } from '../lib/format.js';
 
-// Иконки для категорий — если имя совпадает используем красивую иконку, иначе дефолтная
+// Icons for well-known category names; anything else gets the default icon.
 const CATEGORY_ICONS = {
   'Electronics': `<svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>`,
   'Clothing': `<svg class="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 3H5l-2 5v1h2v11h14V9h2V8l-2-5h-4m-6 0l-1 4h8l-1-4M9 3h6"/></svg>`,
@@ -174,14 +171,15 @@ export async function init() {
       getAll(),
       getCategories(),
     ]);
-  } catch (e) {
+  } catch {
+    const grid = document.getElementById('explore-grid');
+    if (grid) grid.innerHTML = '<div class="col-span-4 text-center text-gray-400 py-8">Could not load products. Please try again.</div>';
     return;
   }
 
   const categoriesGrid = document.getElementById('categories-grid');
   const exploreGrid = document.getElementById('explore-grid');
 
-  // Рендер категорий
   if (categoriesGrid) {
     if (allCategories.length === 0) {
       categoriesGrid.innerHTML = '<p class="col-span-6 text-sm text-gray-400">No categories yet.</p>';
@@ -190,9 +188,9 @@ export async function init() {
         <button class="category-btn border border-gray-200 rounded-xl p-4 flex flex-col items-center gap-2.5
           hover:bg-red-500 hover:text-white hover:border-red-500 hover:shadow-lg hover:-translate-y-0.5
           transition-all duration-200 text-gray-700"
-          data-category="${cat.name}">
+          data-category="${escapeHtml(cat.uid)}">
           ${CATEGORY_ICONS[cat.name] || DEFAULT_ICON}
-          <span class="text-xs font-semibold">${cat.name}</span>
+          <span class="text-xs font-semibold">${escapeHtml(cat.name)}</span>
         </button>
       `).join('');
     }
@@ -204,7 +202,6 @@ export async function init() {
     });
   }
 
-  // Рендер продуктов
   const exploreProducts = allProducts.slice(0, 8);
   if (exploreGrid) {
     exploreGrid.innerHTML = exploreProducts.length
@@ -212,66 +209,7 @@ export async function init() {
       : '<div class="col-span-4 text-center text-gray-400 py-8">No products.</div>';
   }
 
-  // Event delegation: cart + wishlist
-  [exploreGrid].forEach(grid => {
-    if (!grid) return;
-    grid.addEventListener('click', async (e) => {
-      const cartBtn = e.target.closest('[data-action="add-to-cart"]');
-      if (cartBtn) {
-        if (!isLoggedIn()) {
-          showToast('Please sign in to add items to cart', 'error');
-          navigate('/login');
-          return;
-        }
-        const product = allProducts.find(p => String(p.id) === String(cartBtn.getAttribute('data-product-id')));
-        if (!product) return;
-
-        cartBtn.disabled = true;
-        cartBtn.innerHTML = `
-          <svg class="w-3.5 h-3.5 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-          </svg>
-          Adding...`;
-
-        try {
-          await addToCart(product, 1);
-          showToast(`${product.name} added to cart!`, 'success');
-        } catch (err) {
-          const msg = err.message || 'Failed to add to cart';
-          if (msg.toLowerCase().includes('stock') || msg.toLowerCase().includes('conflict')) {
-            showToast('Not enough stock available', 'error');
-          } else {
-            showToast(msg, 'error');
-          }
-        } finally {
-          cartBtn.disabled = false;
-          cartBtn.innerHTML = `
-            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" pointer-events="none">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/>
-            </svg>
-            Add To Cart`;
-        }
-        return;
-      }
-
-      const wishBtn = e.target.closest('[data-action="toggle-wishlist"]');
-      if (wishBtn) {
-        if (!isLoggedIn()) {
-          showToast('Please sign in to save items to wishlist', 'error');
-          navigate('/login');
-          return;
-        }
-        const product = allProducts.find(p => String(p.id) === String(wishBtn.getAttribute('data-product-id')));
-        if (!product) return;
-        const added = toggleWishlist(product);
-        const svg = wishBtn.querySelector('svg');
-        svg.setAttribute('fill', added ? 'currentColor' : 'none');
-        wishBtn.classList.toggle('text-red-500', added);
-        wishBtn.classList.toggle('text-gray-300', !added);
-        wishBtn.classList.toggle('opacity-100', added);
-        wishBtn.setAttribute('aria-label', added ? 'Remove from wishlist' : 'Add to wishlist');
-        showToast(added ? `${product.name} added to wishlist!` : 'Removed from wishlist', added ? 'success' : 'info');
-      }
-    });
-  });
+  if (exploreGrid) {
+    bindProductGrid(exploreGrid, (id) => allProducts.find((p) => p.id === id));
+  }
 }

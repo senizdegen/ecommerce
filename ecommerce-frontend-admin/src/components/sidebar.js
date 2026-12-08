@@ -1,11 +1,10 @@
-import { getUser, isLoggedIn, isAdmin } from '../core/auth.js';
+import { getUser } from '../core/session.js';
 import { logout } from '../services/authService.js';
-import { navigate } from '../core/router.js';
 import { eventBus } from '../core/eventBus.js';
 import { toggleTheme, isDark } from '../core/theme.js';
+import { escapeHtml } from '../lib/format.js';
 
 function getSidebarHTML() {
-  const loggedIn = isLoggedIn() && isAdmin();
   const user = getUser();
   const hash = window.location.hash || '#/dashboard';
 
@@ -25,10 +24,10 @@ function getSidebarHTML() {
     `;
   };
 
-  if (!loggedIn) return '';
+  if (!user) return '';
 
-  const displayName = user ? `${user.firstName || ''} ${user.lastName || ''}`.trim() : 'Admin';
-  const initial = displayName.charAt(0).toUpperCase();
+  const displayName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Admin';
+  const initial = escapeHtml(displayName.charAt(0).toUpperCase());
 
   return `
     <aside id="sidebar" class="fixed lg:relative top-0 left-0 h-screen w-64 bg-slate-900 flex flex-col border-r border-slate-800 overflow-y-auto z-50 -translate-x-full lg:translate-x-0 transition-transform duration-300">
@@ -63,6 +62,11 @@ ${navItem('#/dashboard', 'Dashboard', `
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
           </svg>
         `)}
+        ${navItem('#/categories', 'Categories', `
+          <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/>
+          </svg>
+        `)}
         ${navItem('#/customers', 'Customers', `
           <svg class="w-5 h-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/>
@@ -82,8 +86,8 @@ ${navItem('#/dashboard', 'Dashboard', `
             ${initial}
           </div>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-semibold text-white truncate">${displayName}</p>
-            <p class="text-xs text-gray-500 truncate">${user?.email || ''}</p>
+            <p class="text-sm font-semibold text-white truncate">${escapeHtml(displayName)}</p>
+            <p class="text-xs text-gray-500 truncate">${escapeHtml(user.email)}</p>
           </div>
           <button id="theme-toggle" title="Toggle theme"
             class="text-gray-500 hover:text-yellow-400 transition-colors flex-shrink-0 p-1 rounded-md hover:bg-slate-800">
@@ -118,34 +122,10 @@ function openSidebar() {
   if (overlay) overlay.classList.remove('hidden');
 }
 
-function wireToggleEvents() {
-  // Hamburger open button (in mobile top bar)
-  const toggleBtn = document.getElementById('sidebar-toggle');
-  if (toggleBtn) {
-    toggleBtn.addEventListener('click', openSidebar);
-  }
-
-  // Overlay click → close
-  const overlay = document.getElementById('sidebar-overlay');
-  if (overlay) {
-    overlay.addEventListener('click', closeSidebar);
-  }
-
-  // Close button inside sidebar
-  const closeBtn = document.getElementById('sidebar-close');
-  if (closeBtn) {
-    closeBtn.addEventListener('click', closeSidebar);
-  }
-
-  // Nav link clicks on mobile → close drawer
-  const sidebar = document.getElementById('sidebar');
-  if (sidebar) {
-    sidebar.querySelectorAll('nav a').forEach(link => {
-      link.addEventListener('click', () => {
-        if (window.innerWidth < 1024) closeSidebar();
-      });
-    });
-  }
+// The hamburger and overlay live in index.html and survive re-renders: wire them once.
+function wireStaticControls() {
+  document.getElementById('sidebar-toggle')?.addEventListener('click', openSidebar);
+  document.getElementById('sidebar-overlay')?.addEventListener('click', closeSidebar);
 }
 
 let sidebarEventsRegistered = false;
@@ -156,26 +136,24 @@ export function renderSidebar() {
 
   container.innerHTML = getSidebarHTML();
 
-  const themeBtn = document.getElementById('theme-toggle');
-  if (themeBtn) {
-    themeBtn.addEventListener('click', () => {
-      toggleTheme();
-      renderSidebar();
+  document.getElementById('theme-toggle')?.addEventListener('click', () => {
+    toggleTheme();
+    renderSidebar();
+  });
+  document.getElementById('sidebar-logout')?.addEventListener('click', () => {
+    logout();
+    window.location.hash = '#/login';
+  });
+  document.getElementById('sidebar-close')?.addEventListener('click', closeSidebar);
+  document.querySelectorAll('#sidebar nav a').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (window.innerWidth < 1024) closeSidebar();
     });
-  }
-
-  const logoutBtn = document.getElementById('sidebar-logout');
-  if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      logout();
-      navigate('/login');
-    });
-  }
-
-  wireToggleEvents();
+  });
 
   if (!sidebarEventsRegistered) {
     sidebarEventsRegistered = true;
+    wireStaticControls();
     eventBus.on('auth:changed', () => renderSidebar());
   }
 }

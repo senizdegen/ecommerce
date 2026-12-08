@@ -1,60 +1,64 @@
-import { apiGet, apiPatch, apiDelete } from './api.js';
-import { config } from '../config/config.js';
-import { mockUsers } from '../storage/mockData.js';
+import { api, ApiError } from '../core/api.js';
 
 function normalize(c) {
   return {
-    id: c.uid ?? c.id,
-    firstName: c.first_name ?? c.firstName,
-    lastName: c.last_name ?? c.lastName,
+    id: c.uid,
+    firstName: c.first_name ?? '',
+    lastName: c.last_name ?? '',
     email: c.email,
-    isAdmin: c.is_admin ?? false,
-    isVerified: c.is_verified ?? false,
-    registeredDate: c.created_at
-      ? new Date(c.created_at).toLocaleDateString()
-      : (c.registeredDate ?? null),
+    isAdmin: Boolean(c.is_admin),
+    isVerified: Boolean(c.is_verified),
+    createdAt: c.created_at ?? null,
   };
 }
 
+export function fullName(customer) {
+  return `${customer.firstName} ${customer.lastName}`.trim() || customer.email;
+}
+
 export async function findAllCustomers() {
-  if (config.MOCK.customers) return mockUsers.map(normalize);
-  const data = await apiGet(config.API.user, '/users/');
-  return data.map(normalize);
+  return (await api('users', '/', { auth: true })).map(normalize);
 }
 
+/** Returns null when the customer does not exist. */
 export async function findCustomerById(id) {
-  if (config.MOCK.customers) {
-    return mockUsers.map(normalize).find(c => c.id === id) || null;
-  }
   try {
-    const data = await apiGet(config.API.user, `/users/${id}`);
-    return normalize(data);
-  } catch {
-    return null;
+    return normalize(await api('users', `/${encodeURIComponent(id)}`, { auth: true }));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) return null;
+    throw error;
   }
 }
 
-export async function updateCustomer(id, updateData) {
-  if (config.MOCK.customers) {
-    const customer = mockUsers.find(c => c.id === id);
-    if (!customer) throw new Error('Customer not found');
-    Object.assign(customer, updateData);
-    return normalize(customer);
+/**
+ * Update a customer. Names are owned by the users service, email and admin
+ * rights by the auth service (which then syncs the users service by event).
+ */
+export async function updateCustomer(customer, { firstName, lastName, email, isAdmin }) {
+  const id = encodeURIComponent(customer.id);
+  const updated = { ...customer };
+
+  const account = {};
+  if (email !== customer.email) account.email = email;
+  if (isAdmin !== customer.isAdmin) account.is_admin = isAdmin;
+  if (Object.keys(account).length > 0) {
+    const data = await api('auth', `/users/${id}`, { method: 'PATCH', body: account, auth: true });
+    updated.email = data.email;
+    updated.isAdmin = data.is_admin;
   }
 
-  // updateData может содержать { first_name, last_name, email, is_admin }
-  const data = await apiPatch(config.API.user, `/users/${id}`, updateData);
-  return normalize(data);
+  if (firstName !== customer.firstName || lastName !== customer.lastName) {
+    const data = await api('users', `/${id}`, {
+      method: 'PATCH',
+      body: { first_name: firstName, last_name: lastName },
+      auth: true,
+    });
+    updated.firstName = data.first_name;
+    updated.lastName = data.last_name;
+  }
+  return updated;
 }
 
 export async function deleteCustomer(id) {
-  if (config.MOCK.customers) {
-    const idx = mockUsers.findIndex(c => c.id === id);
-    if (idx === -1) throw new Error('Customer not found');
-    mockUsers.splice(idx, 1);
-    return null;
-  }
-
-  // DELETE на auth сервис — удаляет аккаунт
-  await apiDelete(config.API.auth, `/auth/${id}`);
+  await api('auth', `/users/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true });
 }

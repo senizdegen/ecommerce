@@ -1,79 +1,64 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+import uuid
 
+from fastapi import APIRouter, Depends, Request, Response, status
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .clients import InventoryClient
+from .config import settings
 from .database import get_session
+from .schemas import AddToCartRequest, CartItemResponse, CartWithItemsResponse, UpdateCartItemRequest
+from .security import CurrentUser, get_current_user
 from .service import CartService
-from .schemas import (
-    AddToCartRequest,
-    UpdateCartItemRequest,
-    CartWithItemsResponse,
-    CartItemModel,
-)
-from .dependencies import get_current_user
 
-cart_router = APIRouter()
-cart_service = CartService()
+router = APIRouter()
 
 
-@cart_router.get("/me", response_model=CartWithItemsResponse)
-async def get_cart(
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
+def get_service(request: Request, session: AsyncSession = Depends(get_session)) -> CartService:
+    inventory = InventoryClient(request.app.state.http, settings.INVENTORY_SERVICE_URL)
+    return CartService(session, inventory)
+
+
+@router.get("/me", response_model=CartWithItemsResponse)
+async def get_my_cart(
+    current: CurrentUser = Depends(get_current_user),
+    service: CartService = Depends(get_service),
 ):
-    user_uid = current_user["user"]["user_uid"]
-    return await cart_service.get_cart_by_user(user_uid, session)
+    return await service.get_cart(current.uid)
 
 
-@cart_router.post("/items", response_model=CartItemModel, status_code=status.HTTP_201_CREATED)
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_my_cart(
+    current: CurrentUser = Depends(get_current_user),
+    service: CartService = Depends(get_service),
+):
+    await service.clear(current.uid)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/items", response_model=CartItemResponse, status_code=status.HTTP_201_CREATED)
 async def add_to_cart(
-    item_data: AddToCartRequest,
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
+    data: AddToCartRequest,
+    current: CurrentUser = Depends(get_current_user),
+    service: CartService = Depends(get_service),
 ):
-    user_uid = current_user["user"]["user_uid"]
-    return await cart_service.add_item_to_cart(user_uid, item_data, session)
+    return await service.add_item(current.uid, data.product_uid, data.quantity)
 
 
-@cart_router.patch("/items/{item_uid}", response_model=CartItemModel)
+@router.patch("/items/{item_uid}", response_model=CartItemResponse)
 async def update_cart_item(
-    item_uid: str,
-    update_data: UpdateCartItemRequest,
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
+    item_uid: uuid.UUID,
+    data: UpdateCartItemRequest,
+    current: CurrentUser = Depends(get_current_user),
+    service: CartService = Depends(get_service),
 ):
-    updated_item = await cart_service.update_cart_item(item_uid, update_data, session)
-
-    if updated_item is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Cart item with provided uid not found"
-        )
-
-    return updated_item
+    return await service.update_item(current.uid, item_uid, data.quantity)
 
 
-@cart_router.delete("/items/{item_uid}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/items/{item_uid}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_cart_item(
-    item_uid: str,
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
+    item_uid: uuid.UUID,
+    current: CurrentUser = Depends(get_current_user),
+    service: CartService = Depends(get_service),
 ):
-    deleted_item = await cart_service.remove_cart_item(item_uid, session)
-
-    if deleted_item is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Cart item with provided uid not found"
-        )
-
-    return {}
-
-
-@cart_router.delete("/clear", status_code=status.HTTP_204_NO_CONTENT)
-async def clear_cart(
-    current_user: dict = Depends(get_current_user),
-    session: AsyncSession = Depends(get_session)
-):
-    user_uid = current_user["user"]["user_uid"]
-    await cart_service.clear_cart(user_uid, session)
-    return {}
+    await service.remove_item(current.uid, item_uid)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

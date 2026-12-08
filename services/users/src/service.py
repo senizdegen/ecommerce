@@ -1,59 +1,67 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select, desc
+import uuid
+from typing import Any
+
+from fastapi import HTTPException, status
+from sqlmodel import desc, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from .models import UserProfile
-from .schemas import UserProfileCreateModel, UserProfileUpdateModel
-from datetime import datetime
+from .schemas import ProfileUpdate
 
 
 class UserService:
-    async def get_user_by_email(self, email: str, session: AsyncSession):
-        statement = select(UserProfile).where(UserProfile.email == email)
-        result = await session.execute(statement)
-        return result.scalars().first()
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
-    async def user_profile_exists(self, email: str, session: AsyncSession) -> bool:
-        user_profile = await self.get_user_by_email(email, session)
-        return user_profile is not None
-
-    async def get_users(self, session: AsyncSession):
+    async def list_profiles(self) -> list[UserProfile]:
         statement = select(UserProfile).order_by(desc(UserProfile.created_at))
-        result = await session.execute(statement)
-        return result.scalars().all()
+        return list((await self.session.exec(statement)).all())
 
-    async def get_user_by_uid(self, user_uid: str, session: AsyncSession):
-        statement = select(UserProfile).where(UserProfile.uid == user_uid)
-        result = await session.execute(statement)
-        return result.scalars().first()
+    async def get(self, uid: uuid.UUID) -> UserProfile | None:
+        return await self.session.get(UserProfile, uid)
 
-    async def create_user(self, user_data: UserProfileCreateModel, session: AsyncSession):
-        new_user_profile = UserProfile(**user_data.model_dump())
-        session.add(new_user_profile)
-        await session.commit()
-        await session.refresh(new_user_profile)
-        return new_user_profile
+    async def get_or_404(self, uid: uuid.UUID) -> UserProfile:
+        profile = await self.get(uid)
+        if profile is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User profile not found")
+        return profile
 
-    async def update_user(self, user_uid: str, update_data: UserProfileUpdateModel, session: AsyncSession):
-        user = await self.get_user_by_uid(user_uid, session)
-        if user is None:
-            return None
-        if update_data.first_name is not None:
-            user.first_name = update_data.first_name
-        if update_data.last_name is not None:
-            user.last_name = update_data.last_name
-        if update_data.email is not None:
-            user.email = update_data.email
-        if update_data.is_admin is not None:
-            user.is_admin = update_data.is_admin
-        user.updated_at = datetime.now()
-        session.add(user)
-        await session.commit()
-        await session.refresh(user)
-        return user
+    async def update(self, profile: UserProfile, data: ProfileUpdate) -> UserProfile:
+        for field, value in data.model_dump(exclude_none=True).items():
+            setattr(profile, field, value)
+        await self.session.commit()
+        await self.session.refresh(profile)
+        return profile
 
-    async def delete_user(self, user_uid: str, session: AsyncSession):
-        user = await self.get_user_by_uid(user_uid, session)
-        if user is None:
-            return None
-        await session.delete(user)
-        await session.commit()
-        return {}
+    # ----- event handlers (auth service is the source of truth for accounts) -----
+
+    async def on_user_created(self, data: dict[str, Any]) -> None:
+        uid = uuid.UUID(data["uid"])
+        if await self.get(uid) is not None:
+            return  # duplicate delivery
+        self.session.add(
+            UserProfile(
+                uid=uid,
+                first_name=data["first_name"],
+                last_name=data["last_name"],
+                email=data["email"],
+                is_admin=bool(data.get("is_admin", False)),
+            )
+        )
+        await self.session.commit()
+
+    async def on_user_updated(self, data: dict[str, Any]) -> None:
+        profile = await self.get(uuid.UUID(data["uid"]))
+        if profile is None:
+            return
+        if data.get("email") is not None:
+            profile.email = data["email"]
+        if data.get("is_admin") is not None:
+            profile.is_admin = bool(data["is_admin"])
+        await self.session.commit()
+
+    async def on_user_deleted(self, data: dict[str, Any]) -> None:
+        profile = await self.get(uuid.UUID(data["uid"]))
+        if profile is not None:
+            await self.session.delete(profile)
+            await self.session.commit()

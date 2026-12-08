@@ -1,6 +1,14 @@
 import { login } from '../services/authService.js';
 import { navigate } from '../core/router.js';
+import { isLoggedIn } from '../core/session.js';
 import { showToast } from '../components/toast.js';
+
+/** Only follow in-app redirects ("/orders"), never arbitrary URLs. */
+function safeRedirect(value) {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/login')
+    ? value
+    : '/dashboard';
+}
 
 export const template = `
   <div class="flex min-h-screen -m-6">
@@ -94,7 +102,7 @@ export const template = `
               id="login-email"
               autocomplete="email"
               class="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm text-gray-900 placeholder-gray-400 outline-none transition-all focus:border-red-400 focus:ring-2 focus:ring-red-100"
-              placeholder="admin@shopapp.com"
+              placeholder="admin@example.com"
             />
             <p id="email-error" class="mt-1 text-xs text-red-500 hidden"></p>
           </div>
@@ -152,7 +160,13 @@ export const template = `
   </div>
 `;
 
-export function init() {
+export function init(params = {}) {
+  const redirectTo = safeRedirect(params.redirect);
+  if (isLoggedIn()) {
+    navigate(redirectTo);
+    return;
+  }
+
   const form = document.getElementById('login-form');
   const emailInput = document.getElementById('login-email');
   const passwordInput = document.getElementById('login-password');
@@ -218,7 +232,7 @@ export function init() {
     try {
       await login(email, password);
       showToast('Welcome back!', 'success');
-      navigate('/dashboard');
+      navigate(redirectTo);
     } catch (err) {
       setLoading(false);
       showFieldError(passwordInput, passwordError, err.message);

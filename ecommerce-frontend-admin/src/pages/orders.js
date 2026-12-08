@@ -1,26 +1,8 @@
-import { getAllOrders } from '../services/orderService.js';
-import { findAllCustomers } from '../services/customerService.js';
+import { getAllOrders, STATUSES } from '../services/orderService.js';
+import { findAllCustomers, fullName } from '../services/customerService.js';
 import { navigate } from '../core/router.js';
-
-const STATUSES = ['PENDING', 'PAID', 'CANCELLED'];
-
-const STATUS_CONFIG = {
-  PENDING:   { cls: 'bg-amber-500/10 text-amber-400 ring-1 ring-amber-500/30',       dot: 'bg-amber-500' },
-  PAID:      { cls: 'bg-emerald-500/10 text-emerald-400 ring-1 ring-emerald-500/30', dot: 'bg-emerald-500' },
-  CANCELLED: { cls: 'bg-red-500/10 text-red-400 ring-1 ring-red-500/30',             dot: 'bg-red-500' },
-};
-
-function statusBadge(status) {
-  const cfg = STATUS_CONFIG[status] || { cls: 'bg-gray-700 text-gray-300', dot: 'bg-gray-400' };
-  return `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${cfg.cls}">
-    <span class="w-1.5 h-1.5 rounded-full ${cfg.dot} flex-shrink-0"></span>${status}
-  </span>`;
-}
-
-function formatDate(iso) {
-  if (!iso) return '—';
-  return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-}
+import { escapeHtml, formatDate, formatPrice, shortId } from '../lib/format.js';
+import { STATUS_CONFIG, errorState, paginationHTML, statusBadge } from '../lib/ui.js';
 
 export const template = `
   <div class="max-w-7xl mx-auto">
@@ -46,7 +28,7 @@ export const template = `
       </select>
     </div>
 
-    <div id="status-summary" class="grid grid-cols-3 gap-3 mb-5"></div>
+    <div id="status-summary" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-5"></div>
 
     <div class="bg-gray-800 rounded-2xl border border-gray-700 overflow-hidden shadow-sm">
       <div id="orders-table"></div>
@@ -57,82 +39,61 @@ export const template = `
 
 export async function init() {
   const PAGE_SIZE = 10;
-  let allOrders = [];
-  let allCustomers = [];
+  const tableEl = document.getElementById('orders-table');
+  const paginationEl = document.getElementById('pagination');
+  const summaryEl = document.getElementById('status-summary');
+  const filterEl = document.getElementById('status-filter');
 
+  let allOrders = [];
+  let customers = [];
   try {
-    [allOrders, allCustomers] = await Promise.all([
-      getAllOrders(),
-      findAllCustomers().catch(() => []),
-    ]);
+    [allOrders, customers] = await Promise.all([getAllOrders(), findAllCustomers().catch(() => [])]);
   } catch (err) {
-    document.getElementById('orders-table').innerHTML = `
-      <div class="p-16 text-center">
-        <p class="text-red-400 font-medium">Failed to load orders</p>
-        <p class="text-gray-500 text-sm mt-1">${err.message}</p>
-      </div>`;
+    tableEl.innerHTML = errorState('Failed to load orders', err.message);
     return;
   }
+
+  const names = new Map(customers.map((c) => [c.id, fullName(c)]));
+  const customerName = (uid) => names.get(uid) ?? `${shortId(uid)}…`;
 
   let statusFilter = '';
   let searchQuery = '';
   let currentPage = 1;
 
-  function getUserName(userUid) {
-    const c = allCustomers.find(c => String(c.id) === String(userUid));
-    return c ? `${c.firstName} ${c.lastName}`.trim() : String(userUid).slice(0, 8) + '…';
-  }
-
   function getFiltered() {
+    const q = searchQuery.toLowerCase();
     return allOrders
-      .filter(o => !statusFilter || o.status === statusFilter)
-      .filter(o => {
-        if (!searchQuery) return true;
-        const q = searchQuery.toLowerCase();
-        return o.id.toLowerCase().includes(q) || getUserName(o.userUid).toLowerCase().includes(q);
-      });
+      .filter((o) => !statusFilter || o.status === statusFilter)
+      .filter((o) => !q || o.id.toLowerCase().includes(q) || customerName(o.userUid).toLowerCase().includes(q));
   }
 
   function renderStatusSummary() {
-    const summaryEl = document.getElementById('status-summary');
-    if (!summaryEl) return;
-    const cfg = STATUS_CONFIG;
-    summaryEl.innerHTML = STATUSES.map(s => {
-      const count = allOrders.filter(o => o.status === s).length;
+    summaryEl.innerHTML = STATUSES.map((s) => {
+      const count = allOrders.filter((o) => o.status === s).length;
       return `
-        <div class="bg-gray-800 rounded-xl border border-gray-700 px-3 py-3 flex items-center gap-2 shadow-sm cursor-pointer hover:border-red-500 transition-colors ${statusFilter === s ? 'border-red-500 ring-2 ring-red-900/40' : ''}"
-             data-status-quick="${s}">
-          <span class="w-2 h-2 rounded-full ${cfg[s]?.dot || 'bg-gray-400'} flex-shrink-0"></span>
-          <div class="min-w-0">
-            <p class="text-base font-bold text-white leading-tight">${count}</p>
-            <p class="text-xs text-gray-400 truncate">${s}</p>
-          </div>
-        </div>`;
+        <button type="button" data-status-quick="${s}"
+          class="bg-gray-800 rounded-xl border px-3 py-3 flex items-center gap-2 shadow-sm text-left hover:border-red-500 transition-colors ${statusFilter === s ? 'border-red-500 ring-2 ring-red-900/40' : 'border-gray-700'}">
+          <span class="w-2 h-2 rounded-full ${STATUS_CONFIG[s].dot} flex-shrink-0"></span>
+          <span class="min-w-0">
+            <span class="block text-base font-bold text-white leading-tight">${count}</span>
+            <span class="block text-xs text-gray-400 truncate">${s}</span>
+          </span>
+        </button>`;
     }).join('');
+  }
 
-    summaryEl.querySelectorAll('[data-status-quick]').forEach(el => {
-      el.addEventListener('click', () => {
-        const s = el.dataset.statusQuick;
-        statusFilter = statusFilter === s ? '' : s;
-        document.getElementById('status-filter').value = statusFilter;
-        currentPage = 1;
-        renderStatusSummary();
-        renderTable();
-      });
-    });
+  function itemsLabel(o) {
+    const units = o.items.reduce((sum, item) => sum + item.quantity, 0);
+    return `${units} item${units !== 1 ? 's' : ''}`;
   }
 
   function renderTable() {
     const filtered = getFiltered();
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    if (currentPage > totalPages) currentPage = totalPages;
+    currentPage = Math.min(currentPage, totalPages);
     const paginated = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
-    const countEl = document.getElementById('orders-count');
-    if (countEl) countEl.textContent = `${allOrders.length} order${allOrders.length !== 1 ? 's' : ''}`;
-
-    const tableEl = document.getElementById('orders-table');
-    if (!tableEl) return;
+    document.getElementById('orders-count').textContent = `${allOrders.length} order${allOrders.length !== 1 ? 's' : ''}`;
 
     if (paginated.length === 0) {
       tableEl.innerHTML = `
@@ -144,19 +105,18 @@ export async function init() {
         </div>`;
     } else {
       tableEl.innerHTML = `
-        <!-- Mobile cards -->
         <div class="block md:hidden divide-y divide-gray-700/50">
-          ${paginated.map(o => `
-            <div class="px-4 py-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-gray-700/40 active:bg-gray-700/60 transition-colors" data-order-id="${o.id}">
+          ${paginated.map((o) => `
+            <div class="px-4 py-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-gray-700/40 active:bg-gray-700/60 transition-colors" data-order-id="${escapeHtml(o.id)}">
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap mb-1.5">
-                  <span class="font-mono text-xs font-semibold text-red-500 bg-red-500/10 px-2 py-0.5 rounded-md">#${o.id.slice(0, 8).toUpperCase()}</span>
+                  <span class="font-mono text-xs font-semibold text-red-500 bg-red-500/10 px-2 py-0.5 rounded-md">#${shortId(o.id)}</span>
                   ${statusBadge(o.status)}
                 </div>
-                <p class="font-semibold text-white text-sm truncate">${getUserName(o.userUid)}</p>
+                <p class="font-semibold text-white text-sm truncate">${escapeHtml(customerName(o.userUid))}</p>
                 <p class="text-xs text-gray-400 mt-0.5">
-                  <span class="font-semibold text-white">$${o.totalAmount.toFixed(2)}</span>
-                  <span class="mx-1 text-gray-600">·</span>${o.items.length} item${o.items.length !== 1 ? 's' : ''}
+                  <span class="font-semibold text-white">${formatPrice(o.totalAmount)}</span>
+                  <span class="mx-1 text-gray-600">·</span>${itemsLabel(o)}
                   <span class="mx-1 text-gray-600">·</span>${formatDate(o.createdAt)}
                 </p>
               </div>
@@ -165,7 +125,6 @@ export async function init() {
               </svg>
             </div>`).join('')}
         </div>
-        <!-- Desktop table -->
         <div class="hidden md:block overflow-x-auto">
           <table class="w-full text-sm">
             <thead class="bg-gray-800/50 border-b border-gray-700">
@@ -180,14 +139,14 @@ export async function init() {
               </tr>
             </thead>
             <tbody>
-              ${paginated.map(o => `
-                <tr class="border-b border-gray-700/50 hover:bg-gray-700/50 transition-colors cursor-pointer" data-order-id="${o.id}">
+              ${paginated.map((o) => `
+                <tr class="border-b border-gray-700/50 hover:bg-gray-700/50 transition-colors cursor-pointer" data-order-id="${escapeHtml(o.id)}">
                   <td class="py-3.5 px-5">
-                    <span class="font-mono text-xs font-semibold text-red-500 bg-red-500/10 px-2.5 py-1 rounded-lg">#${o.id.slice(0, 8).toUpperCase()}</span>
+                    <span class="font-mono text-xs font-semibold text-red-500 bg-red-500/10 px-2.5 py-1 rounded-lg">#${shortId(o.id)}</span>
                   </td>
-                  <td class="py-3.5 px-4 font-semibold text-white">${getUserName(o.userUid)}</td>
-                  <td class="py-3.5 px-4 text-gray-400 text-xs">${o.items.length} item${o.items.length !== 1 ? 's' : ''}</td>
-                  <td class="py-3.5 px-4 font-bold text-white">$${o.totalAmount.toFixed(2)}</td>
+                  <td class="py-3.5 px-4 font-semibold text-white">${escapeHtml(customerName(o.userUid))}</td>
+                  <td class="py-3.5 px-4 text-gray-400 text-xs">${itemsLabel(o)}</td>
+                  <td class="py-3.5 px-4 font-bold text-white">${formatPrice(o.totalAmount)}</td>
                   <td class="py-3.5 px-4">${statusBadge(o.status)}</td>
                   <td class="py-3.5 px-4 text-gray-500 text-xs">${formatDate(o.createdAt)}</td>
                   <td class="py-3.5 px-4 text-right">
@@ -201,44 +160,35 @@ export async function init() {
         </div>`;
     }
 
-    tableEl.addEventListener('click', (e) => {
-      const row = e.target.closest('[data-order-id]');
-      if (row) navigate(`/orders/${row.dataset.orderId}`);
-    });
-
-    const paginationEl = document.getElementById('pagination');
-    if (!paginationEl) return;
-    if (totalPages <= 1 && filtered.length > 0) {
-      paginationEl.innerHTML = `<span class="text-sm text-gray-400">${filtered.length} order${filtered.length !== 1 ? 's' : ''}</span>`;
-    } else {
-      paginationEl.innerHTML = `
-        <span class="text-sm text-gray-400">
-          ${filtered.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE + 1}–${Math.min(currentPage * PAGE_SIZE, filtered.length)} of ${filtered.length}
-        </span>
-        <div class="flex gap-2">
-          <button id="prev-page" ${currentPage <= 1 ? 'disabled' : ''}
-            class="px-4 py-2 border border-gray-600 rounded-xl text-sm font-medium bg-gray-800 text-gray-300 ${currentPage <= 1 ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-700'} transition-colors">Prev</button>
-          <span class="px-3 py-2 text-sm font-medium text-gray-400">${currentPage} / ${totalPages}</span>
-          <button id="next-page" ${currentPage >= totalPages ? 'disabled' : ''}
-            class="px-4 py-2 border border-gray-600 rounded-xl text-sm font-medium bg-gray-800 text-gray-300 ${currentPage >= totalPages ? 'opacity-40 cursor-not-allowed' : 'hover:bg-gray-700'} transition-colors">Next</button>
-        </div>`;
-
-      document.getElementById('prev-page')?.addEventListener('click', () => {
-        if (currentPage > 1) { currentPage--; renderTable(); }
-      });
-      document.getElementById('next-page')?.addEventListener('click', () => {
-        if (currentPage < totalPages) { currentPage++; renderTable(); }
-      });
-    }
+    paginationEl.innerHTML = filtered.length === 0
+      ? ''
+      : paginationHTML({ page: currentPage, totalPages, total: filtered.length, pageSize: PAGE_SIZE, noun: 'order' });
   }
 
-  document.getElementById('status-filter').addEventListener('change', (e) => {
-    statusFilter = e.target.value;
+  function setStatusFilter(value) {
+    statusFilter = value;
+    filterEl.value = value;
     currentPage = 1;
     renderStatusSummary();
     renderTable();
-  });
+  }
 
+  // Listeners are attached once; the markup inside is re-rendered freely.
+  tableEl.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-order-id]');
+    if (row) navigate(`/orders/${row.dataset.orderId}`);
+  });
+  summaryEl.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-status-quick]');
+    if (card) setStatusFilter(statusFilter === card.dataset.statusQuick ? '' : card.dataset.statusQuick);
+  });
+  paginationEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-page]');
+    if (!btn || btn.disabled) return;
+    currentPage = Number(btn.dataset.page);
+    renderTable();
+  });
+  filterEl.addEventListener('change', (e) => setStatusFilter(e.target.value));
   document.getElementById('search-input').addEventListener('input', (e) => {
     searchQuery = e.target.value.trim();
     currentPage = 1;

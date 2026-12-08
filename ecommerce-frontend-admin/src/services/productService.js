@@ -1,116 +1,118 @@
-import { apiGet, apiPostForm, apiPatchForm, apiDelete } from './api.js';
-import { config } from '../config/config.js';
-import { mockProducts } from '../storage/mockData.js';
+// The products service is the source of truth for the catalog; stock lives in inventory.
+import { api, ApiError } from '../core/api.js';
 
-function normalize(p) {
+function normalize(p, stock = null) {
   return {
-    id: p.uid || p.id,
+    id: p.uid,
     name: p.name,
-    description: p.description,
-    price: typeof p.price === 'string' ? parseFloat(p.price) : p.price,
-    stock: p.available_quantity ?? p.availableQuantity ?? null,
-    availableQuantity: p.available_quantity ?? p.availableQuantity ?? null,
-    categoryName: p.category_name ?? p.category?.name ?? p.categoryName ?? null,
-    categoryUid: p.category_uid ?? p.category?.uid ?? p.categoryUid ?? null,
-    image: p.image_url ?? p.image ?? null,
-    rating: p.rating ?? 0,
+    description: p.description ?? '',
+    price: Number(p.price),
+    image: p.image_url ?? null,
+    categoryUid: p.category_uid ?? null,
+    categoryName: p.category?.name ?? null,
+    createdAt: p.created_at ?? null,
+    stock, // available quantity, null while unknown
   };
 }
 
-let mockStore = [...mockProducts];
+const path = (id) => `/${encodeURIComponent(id)}`;
 
 export async function getAll() {
-  if (config.MOCK.products) return [...mockStore];
-  const data = await apiGet(config.API.feed, '/products');
-  return data.map(normalize);
+  const [products, feed] = await Promise.all([
+    api('products', '/'),
+    // The feed carries stock for every product in one request.
+    api('feed', '/products').catch(() => []),
+  ]);
+  const stock = new Map(feed.map((p) => [p.uid, p.available_quantity]));
+  return products.map((p) => normalize(p, stock.get(p.uid) ?? null));
 }
 
+/** Returns null when the product does not exist. */
 export async function getById(id) {
-  if (config.MOCK.products) return mockStore.find((p) => p.id === id) || null;
+  let product;
   try {
-    const data = await apiGet(config.API.feed, `/products/${id}`);
-    return normalize(data);
-  } catch {
-    return null;
+    product = await api('products', path(id));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) return null;
+    throw error;
   }
+  const inventory = await api('inventory', path(id)).catch(() => null);
+  return normalize(product, inventory?.available_quantity ?? null);
 }
 
-export async function getCategories() {
-  if (config.MOCK.products) {
-    const seen = new Set();
-    return mockStore
-      .filter(p => p.categoryName)
-      .filter(p => {
-        if (seen.has(p.categoryName)) return false;
-        seen.add(p.categoryName);
-        return true;
-      })
-      .map(p => ({ uid: p.categoryUid ?? null, name: p.categoryName }));
-  }
-  try {
-    return await apiGet(config.API.product, '/products/categories');
-  } catch {
-    return [];
-  }
+export async function createProduct({ name, price, description, categoryUid, image, stock }) {
+  const form = new FormData();
+  form.append('name', name);
+  form.append('price', price);
+  form.append('description', description);
+  form.append('available_quantity', String(stock));
+  if (categoryUid) form.append('category_uid', categoryUid);
+  if (image) form.append('image', image);
+  return normalize(await api('products', '/', { method: 'POST', form, auth: true }), stock);
 }
 
-export async function createProduct(data) {
-  if (config.MOCK.products) {
-    const newProduct = {
-      id: String(Date.now()),
-      name: data.name,
-      description: data.description,
-      price: parseFloat(data.price),
-      stock: parseInt(data.available_quantity, 10),
-      availableQuantity: parseInt(data.available_quantity, 10),
-      categoryName: null,
-      categoryUid: null,
-      image: null,
-      rating: 0,
-    };
-    mockStore.push(newProduct);
-    return newProduct;
+/**
+ * Apply the changed fields of `changes` to `product`:
+ *   name, price, description, categoryUid (null = no category), image (File),
+ *   removeImage (bool), stock (int).
+ */
+export async function updateProduct(product, changes) {
+  const form = new FormData();
+  if (changes.name !== product.name) form.append('name', changes.name);
+  if (Number(changes.price) !== product.price) form.append('price', changes.price);
+  if (changes.description !== product.description) form.append('description', changes.description);
+  if (changes.categoryUid !== product.categoryUid) {
+    if (changes.categoryUid) form.append('category_uid', changes.categoryUid);
+    else form.append('clear_category', 'true');
   }
+  if (changes.image) form.append('image', changes.image);
+  else if (changes.removeImage) form.append('remove_image', 'true');
 
-  const formData = new FormData();
-  formData.append('name', data.name);
-  formData.append('description', data.description);
-  formData.append('price', String(parseFloat(data.price)));
-  formData.append('available_quantity', String(parseInt(data.available_quantity, 10)));
-  if (data.category_uid) formData.append('category_uid', data.category_uid);
-  if (data.image) formData.append('image', data.image);
-
-  return apiPostForm(config.API.product, '/products/', formData);
-}
-
-export async function updateProduct(id, data) {
-  if (config.MOCK.products) {
-    const idx = mockStore.findIndex((p) => p.id === id);
-    if (idx === -1) throw new Error('Product not found');
-    mockStore[idx] = {
-      ...mockStore[idx],
-      name: data.name,
-      description: data.description,
-      price: parseFloat(data.price),
-    };
-    return mockStore[idx];
+  let updated = product;
+  if ([...form.keys()].length > 0) {
+    updated = normalize(await api('products', path(product.id), { method: 'PATCH', form, auth: true }), product.stock);
   }
-
-  const formData = new FormData();
-  formData.append('name', data.name);
-  formData.append('description', data.description);
-  formData.append('price', String(parseFloat(data.price)));
-  if (data.category_uid) formData.append('category_uid', data.category_uid);
-  if (data.image) formData.append('image', data.image);
-
-  const updated = await apiPatchForm(config.API.product, `/products/${id}`, formData);
-  return normalize(updated);
+  if (changes.stock !== product.stock) {
+    updated = { ...updated, stock: await setStock(product.id, changes.stock) };
+  }
+  return updated;
 }
 
 export async function deleteProduct(id) {
-  if (config.MOCK.products) {
-    mockStore = mockStore.filter((p) => p.id !== id);
-    return null;
-  }
-  return apiDelete(config.API.product, `/products/${id}`);
+  await api('products', path(id), { method: 'DELETE', auth: true });
+}
+
+/** Set the available quantity; returns the stored value. */
+export async function setStock(id, quantity) {
+  const data = await api('inventory', `${path(id)}/stock`, {
+    method: 'PUT',
+    body: { available_quantity: quantity },
+    auth: true,
+  });
+  return data.available_quantity;
+}
+
+// ------------------------------------------------------------ categories
+
+export async function getCategories() {
+  const categories = await api('products', '/categories');
+  return categories
+    .map((c) => ({ uid: c.uid, name: c.name, description: c.description ?? '' }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function createCategory({ name, description }) {
+  return api('products', '/categories', { method: 'POST', body: { name, description: description || null }, auth: true });
+}
+
+export async function updateCategory(uid, { name, description }) {
+  return api('products', `/categories/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    body: { name, description: description || null },
+    auth: true,
+  });
+}
+
+export async function deleteCategory(uid) {
+  await api('products', `/categories/${encodeURIComponent(uid)}`, { method: 'DELETE', auth: true });
 }

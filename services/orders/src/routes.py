@@ -1,95 +1,93 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List
+import uuid
 
+from fastapi import APIRouter, Depends, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .clients import CartClient, InventoryClient, ProductClient
+from .config import settings
 from .database import get_session
-from .service import OrderService
+from .models import OrderStatus
 from .schemas import OrderWithItemsResponse, StatusUpdateRequest
-from .dependencies import AccessTokenBearer
+from .security import CurrentUser, get_current_user, require_admin
+from .service import OrderService
+
+_bearer = HTTPBearer(auto_error=False)
+
+# Admin routes are registered first so "/admin" is never parsed as an order id.
+admin_router = APIRouter(prefix="/admin")
+router = APIRouter()
 
 
-order_router = APIRouter()
-order_service = OrderService()
-access_token_bearer = AccessTokenBearer()
+def get_service(request: Request, session: AsyncSession = Depends(get_session)) -> OrderService:
+    http = request.app.state.http
+    return OrderService(
+        session,
+        CartClient(http, settings.CART_SERVICE_URL),
+        ProductClient(http, settings.PRODUCT_SERVICE_URL),
+        InventoryClient(http, settings.INVENTORY_SERVICE_URL, settings.INTERNAL_API_KEY),
+    )
 
 
-@order_router.post("/checkout", response_model=OrderWithItemsResponse, status_code=status.HTTP_201_CREATED)
-async def checkout(
-    request: Request,
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
+@admin_router.get("", response_model=list[OrderWithItemsResponse])
+async def list_all_orders(
+    status_filter: OrderStatus | None = None,
+    _: CurrentUser = Depends(require_admin),
+    service: OrderService = Depends(get_service),
 ):
-    user_uid = token_details["user"]["user_uid"]
-    auth_header = request.headers.get("Authorization")
-    access_token = auth_header.split(" ")[1]
-
-    return await order_service.checkout(user_uid, access_token, session)
+    return await service.list_orders(status_filter=status_filter)
 
 
-@order_router.get("/", response_model=List[OrderWithItemsResponse])
-async def get_my_orders(
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
+@admin_router.get("/{order_uid}", response_model=OrderWithItemsResponse)
+async def get_any_order(
+    order_uid: uuid.UUID,
+    _: CurrentUser = Depends(require_admin),
+    service: OrderService = Depends(get_service),
 ):
-    user_uid = token_details["user"]["user_uid"]
-    return await order_service.get_orders_by_user(user_uid, session)
+    return await service.get_order(order_uid)
 
 
-@order_router.get("/admin/all", response_model=List[OrderWithItemsResponse])
-async def get_all_orders_admin(
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
-):
-    return await order_service.get_all_orders(session)
-
-
-@order_router.get("/{order_uid}", response_model=OrderWithItemsResponse)
-async def get_order(
-    order_uid: str,
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
-):
-    user_uid = token_details["user"]["user_uid"]
-    order = await order_service.get_order_by_uid(order_uid, user_uid, session)
-
-    if order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order with provided uid not found"
-        )
-
-    return order
-
-
-@order_router.patch("/{order_uid}/status", response_model=OrderWithItemsResponse)
+@admin_router.patch("/{order_uid}/status", response_model=OrderWithItemsResponse)
 async def update_order_status(
-    order_uid: str,
-    body: StatusUpdateRequest,
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
+    order_uid: uuid.UUID,
+    data: StatusUpdateRequest,
+    _: CurrentUser = Depends(require_admin),
+    service: OrderService = Depends(get_service),
 ):
-    updated = await order_service.update_order_status(order_uid, body.status, session)
-    if updated is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order with provided uid not found"
-        )
-    return updated
+    return await service.change_status(order_uid, data.status)
 
 
-@order_router.post("/{order_uid}/cancel", response_model=OrderWithItemsResponse)
-async def cancel_order(
-    order_uid: str,
-    token_details: dict = Depends(access_token_bearer),
-    session: AsyncSession = Depends(get_session)
+@router.post("/checkout", response_model=OrderWithItemsResponse, status_code=status.HTTP_201_CREATED)
+async def checkout(
+    current: CurrentUser = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials = Depends(_bearer),
+    service: OrderService = Depends(get_service),
 ):
-    user_uid = token_details["user"]["user_uid"]
-    cancelled_order = await order_service.cancel_order(order_uid, user_uid, session)
+    # The cart service is called on the user's behalf with the same token.
+    return await service.checkout(current.uid, credentials.credentials)
 
-    if cancelled_order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order with provided uid not found"
-        )
 
-    return cancelled_order
+@router.get("/", response_model=list[OrderWithItemsResponse])
+async def list_my_orders(
+    current: CurrentUser = Depends(get_current_user),
+    service: OrderService = Depends(get_service),
+):
+    return await service.list_orders(user_uid=current.uid)
+
+
+@router.get("/{order_uid}", response_model=OrderWithItemsResponse)
+async def get_my_order(
+    order_uid: uuid.UUID,
+    current: CurrentUser = Depends(get_current_user),
+    service: OrderService = Depends(get_service),
+):
+    return await service.get_order(order_uid, current.uid)
+
+
+@router.post("/{order_uid}/cancel", response_model=OrderWithItemsResponse)
+async def cancel_my_order(
+    order_uid: uuid.UUID,
+    current: CurrentUser = Depends(get_current_user),
+    service: OrderService = Depends(get_service),
+):
+    return await service.cancel_own_order(order_uid, current.uid)

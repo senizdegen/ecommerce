@@ -1,30 +1,35 @@
-from pydantic import BaseModel, Field
-from datetime import datetime
 import uuid
-from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .timeutils import UTCDateTime
 
 
-class UserProfileModel(BaseModel):
+class UserProfileResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     uid: uuid.UUID
     email: str
     first_name: str
     last_name: str
     is_verified: bool
     is_admin: bool
-    created_at: datetime
-    updated_at: datetime
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
 
 
-class UserProfileCreateModel(BaseModel):
-    uid: uuid.UUID
-    first_name: str
-    last_name: str
-    email: str
-    is_admin: bool = False
+class ProfileUpdate(BaseModel):
+    """Profile fields owned by this service. Email and role live in the auth service."""
 
+    first_name: str | None = Field(default=None, min_length=1, max_length=50)
+    last_name: str | None = Field(default=None, min_length=1, max_length=50)
 
-class UserProfileUpdateModel(BaseModel):  # добавить
-    first_name: Optional[str] = None
-    last_name: Optional[str] = None
-    email: Optional[str] = None
-    is_admin: Optional[bool] = None  # только админ может менять это поле
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Must not be blank")
+        return value

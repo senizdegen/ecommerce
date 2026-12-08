@@ -1,68 +1,46 @@
-import { apiGet } from './api.js';
-import { config } from '../config/config.js';
-import { lsGetAll } from '../storage/localStorage.js';
+import { api, ApiError } from '../core/api.js';
 
 function normalize(p) {
-  const availableQuantity = p.available_quantity ?? p.availableQuantity ?? 0;
-
+  const availableQuantity = p.available_quantity ?? 0;
   return {
-    id: p.uid ?? p.id,
+    id: p.uid,
     name: p.name,
-    description: p.description,
-    price: typeof p.price === 'string' ? parseFloat(p.price) : p.price,
+    description: p.description ?? '',
+    price: Number(p.price),
     availableQuantity,
-    stock: availableQuantity,
     inStock: availableQuantity > 0,
-    categoryName: p.category_name ?? p.category?.name ?? p.categoryName ?? null,
-    categoryUid: p.category_uid ?? p.category?.uid ?? p.categoryUid ?? null,
-    image: p.image_url ?? p.image ?? null,
+    categoryUid: p.category_uid ?? null,
+    categoryName: p.category_name ?? null,
+    image: p.image_url ?? null,
     createdAt: p.created_at ?? null,
-    updatedAt: p.updated_at ?? null,
   };
 }
 
-export async function getAll() {
-  if (config.MOCK.product) {
-    return lsGetAll('products').map(normalize);
-  }
-  const raw = await apiGet(config.API.feed, '/products');
-  return raw.map(normalize);
+export async function getAll({ query, categoryUid } = {}) {
+  const params = new URLSearchParams();
+  if (query) params.set('q', query);
+  if (categoryUid) params.set('category_uid', categoryUid);
+  const qs = params.toString();
+  return (await api('feed', `/products${qs ? `?${qs}` : ''}`)).map(normalize);
 }
 
+export async function getByIds(ids) {
+  if (ids.length === 0) return [];
+  return (await api('feed', `/products?ids=${ids.map(encodeURIComponent).join(',')}`)).map(normalize);
+}
+
+/** Returns null when the product does not exist (or the id is malformed). */
 export async function getById(id) {
-  if (config.MOCK.product) {
-    const products = lsGetAll('products');
-    const found = products.find(p => String(p.id) === String(id));
-    return found ? normalize(found) : null;
-  }
   try {
-    const raw = await apiGet(config.API.feed, `/products/${id}`);
-    return normalize(raw);
-  } catch {
-    return null;
+    return normalize(await api('feed', `/products/${encodeURIComponent(id)}`));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) return null;
+    throw error;
   }
 }
 
+/** Categories that currently have products, with counts. */
 export async function getCategories() {
-  if (config.MOCK.product) {
-    const products = lsGetAll('products');
-    const seen = new Set();
-    return products
-      .filter(p => p.categoryName)
-      .filter(p => {
-        if (seen.has(p.categoryName)) return false;
-        seen.add(p.categoryName);
-        return true;
-      })
-      .map(p => ({ uid: p.categoryUid ?? null, name: p.categoryName }));
-  }
-  try {
-    return await apiGet(config.API.product, '/products/categories');
-  } catch {
-    return [];
-  }
-}
-
-export async function getFeatured() {
-  return (await getAll()).slice(0, 4);
+  const categories = await api('feed', '/categories');
+  return categories.map((c) => ({ uid: c.uid, name: c.name, productCount: c.product_count }));
 }

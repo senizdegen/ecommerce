@@ -1,9 +1,7 @@
 import { getById } from '../services/productService.js';
-import { addToCart } from '../services/cartService.js';
-import { toggleWishlist, isInWishlist } from '../services/wishlistService.js';
-import { showToast } from '../components/toast.js';
-import { isLoggedIn } from '../core/auth.js';
-import { navigate } from '../core/router.js';
+import { isInWishlist } from '../services/wishlistService.js';
+import { addProductToCart, toggleProductWishlist } from '../lib/productActions.js';
+import { escapeHtml, formatPrice } from '../lib/format.js';
 
 export const template = `
   <div class="min-h-screen bg-gray-50">
@@ -30,7 +28,13 @@ export async function init(params = {}) {
   const productId = params.id;
   const content = document.getElementById('product-content');
 
-  const product = productId ? await getById(productId) : null;
+  let product = null;
+  try {
+    product = productId ? await getById(productId) : null;
+  } catch {
+    content.innerHTML = '<p class="text-center text-sm text-red-500 py-24">Could not load this product. Please try again.</p>';
+    return;
+  }
 
   if (!product) {
     content.innerHTML = `
@@ -54,8 +58,10 @@ export async function init(params = {}) {
   const qty = product.availableQuantity;
   const inStock = qty > 0;
 
+  const name = escapeHtml(product.name);
+  const wishlisted = isInWishlist(product.id);
   const mainImage = product.image
-    ? `<img src="${product.image}" alt="${product.name}" class="w-full h-full object-contain p-8 transition-transform duration-500 hover:scale-105" />`
+    ? `<img src="${escapeHtml(product.image)}" alt="${name}" class="w-full h-full object-contain p-8 transition-transform duration-500 hover:scale-105" />`
     : `<div class="w-full h-full flex flex-col items-center justify-center text-gray-300 gap-3">
          <svg class="w-16 h-16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
          <span class="text-sm">No image available</span>
@@ -70,12 +76,6 @@ export async function init(params = {}) {
          <span class="w-2 h-2 rounded-full bg-red-400 inline-block"></span>
          Out of Stock
        </span>`;
-
-  const starsHTML = `
-    <div class="flex items-center gap-0.5">
-      ${[1,2,3,4].map(() => `<svg class="w-4 h-4 text-amber-400" viewBox="0 0 20 20" fill="currentColor"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>`).join('')}
-      <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor"><defs><linearGradient id="half"><stop offset="50%" stop-color="#fbbf24"/><stop offset="50%" stop-color="#d1d5db"/></linearGradient></defs><path fill="url(#half)" d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-    </div>`;
 
   content.innerHTML = `
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-10 xl:gap-16 items-start">
@@ -103,24 +103,21 @@ export async function init(params = {}) {
 
         <!-- Category tag -->
         <span class="inline-block text-xs font-bold uppercase tracking-widest text-red-500 bg-red-50 px-3 py-1.5 rounded-full border border-red-100">
-          ${product.categoryName || 'Product'}
+          ${escapeHtml(product.categoryName || 'Product')}
         </span>
 
         <!-- Name -->
-        <h1 class="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 leading-tight">${product.name}</h1>
+        <h1 class="text-xl sm:text-2xl lg:text-3xl font-bold text-gray-900 leading-tight">${name}</h1>
 
         <!-- Rating + stock -->
         <div class="flex items-center gap-3 flex-wrap">
-          ${starsHTML}
-          <span class="text-sm text-gray-400">(4.5 / 5)</span>
-          <div class="w-px h-4 bg-gray-200"></div>
           ${stockDisplay}
           ${inStock ? `<div class="w-px h-4 bg-gray-200"></div><span class="text-xs text-gray-400">${qty} units left</span>` : ''}
         </div>
 
         <!-- Price -->
         <div class="flex items-baseline gap-3">
-          <span class="text-2xl sm:text-3xl lg:text-4xl font-black text-gray-900">$${Number(product.price).toFixed(2)}</span>
+          <span class="text-2xl sm:text-3xl lg:text-4xl font-black text-gray-900">${formatPrice(product.price)}</span>
         </div>
 
         <hr class="border-gray-100"/>
@@ -128,7 +125,7 @@ export async function init(params = {}) {
         <!-- Description -->
         <div>
           <p class="text-gray-500 text-sm font-medium uppercase tracking-wider mb-2">Description</p>
-          <p class="text-gray-600 leading-relaxed text-sm">${product.description}</p>
+          <p class="text-gray-600 leading-relaxed text-sm whitespace-pre-line">${escapeHtml(product.description) || '<span class="text-gray-400">No description.</span>'}</p>
         </div>
 
         <!-- Quantity + Actions -->
@@ -160,10 +157,10 @@ export async function init(params = {}) {
 
             <!-- Wishlist -->
             <button id="wishlist-btn"
-              class="w-11 h-11 rounded-xl border-2 flex items-center justify-center transition-all duration-200 ${isInWishlist(product.id) ? 'border-red-300 bg-red-50 text-red-500' : 'border-gray-200 text-gray-400 hover:border-red-300 hover:text-red-400 hover:bg-red-50'}"
+              class="w-11 h-11 rounded-xl border-2 flex items-center justify-center transition-all duration-200 ${wishlisted ? 'border-red-300 bg-red-50 text-red-500' : 'border-gray-200 text-gray-400 hover:border-red-300 hover:text-red-400 hover:bg-red-50'}"
               aria-label="Toggle wishlist"
-              title="${isInWishlist(product.id) ? 'Remove from wishlist' : 'Add to wishlist'}">
-              <svg class="w-5 h-5" fill="${isInWishlist(product.id) ? 'currentColor' : 'none'}" stroke="currentColor" viewBox="0 0 24 24">
+              title="${wishlisted ? 'Remove from wishlist' : 'Add to wishlist'}">
+              <svg class="w-5 h-5" fill="${wishlisted ? 'currentColor' : 'none'}" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/>
               </svg>
             </button>
@@ -182,76 +179,35 @@ export async function init(params = {}) {
     </div>
   `;
 
-  if (inStock) {
-    const qtyInput = document.getElementById('qty-input');
+  if (!inStock) return;
 
-    document.getElementById('qty-dec').addEventListener('click', () => {
-      const v = parseInt(qtyInput.value, 10);
-      if (v > 1) qtyInput.value = v - 1;
-    });
+  const qtyInput = document.getElementById('qty-input');
+  const clampQty = (value) => Math.min(Math.max(1, Number.parseInt(value, 10) || 1), qty);
 
-    document.getElementById('qty-inc').addEventListener('click', () => {
-      const v = parseInt(qtyInput.value, 10);
-      if (v < qty) qtyInput.value = v + 1;
-    });
+  document.getElementById('qty-dec').addEventListener('click', () => {
+    qtyInput.value = clampQty(Number(qtyInput.value) - 1);
+  });
+  document.getElementById('qty-inc').addEventListener('click', () => {
+    qtyInput.value = clampQty(Number(qtyInput.value) + 1);
+  });
+  qtyInput.addEventListener('change', () => {
+    qtyInput.value = clampQty(qtyInput.value);
+  });
 
-    document.getElementById('add-to-cart-btn').addEventListener('click', async () => {
-      if (!isLoggedIn()) {
-        showToast('Please sign in to add items to cart', 'error');
-        navigate('/login');
-        return;
-      }
+  document.getElementById('add-to-cart-btn').addEventListener('click', (event) => {
+    addProductToCart(product, clampQty(qtyInput.value), event.currentTarget);
+  });
 
-      const q = parseInt(qtyInput.value, 10);
-      if (isNaN(q) || q < 1) {
-        showToast('Please enter a valid quantity', 'error');
-        return;
-      }
-
-      const btn = document.getElementById('add-to-cart-btn');
-      btn.disabled = true;
-      btn.innerHTML = `
-        <svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
-        </svg>
-        Adding...`;
-
-      try {
-        await addToCart(product, q);
-        showToast(`${product.name} added to cart!`, 'success');
-      } catch (err) {
-        const msg = err.message || 'Failed to add to cart';
-        if (msg.toLowerCase().includes('stock') || msg.toLowerCase().includes('conflict')) {
-          showToast('Not enough stock available', 'error');
-        } else {
-          showToast(msg, 'error');
-        }
-      } finally {
-        btn.disabled = false;
-        btn.innerHTML = `
-          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z"/>
-          </svg>
-          Add to Cart`;
-      }
-    });
-
-    document.getElementById('wishlist-btn').addEventListener('click', (e) => {
-      if (!isLoggedIn()) {
-        showToast('Please sign in to save items to wishlist', 'error');
-        navigate('/login');
-        return;
-      }
-      const btn = e.currentTarget;
-      const added = toggleWishlist(product);
-      btn.classList.toggle('text-red-500', added);
-      btn.classList.toggle('border-red-300', added);
-      btn.classList.toggle('bg-red-50', added);
-      btn.classList.toggle('text-gray-400', !added);
-      btn.classList.toggle('border-gray-200', !added);
-      btn.querySelector('svg').setAttribute('fill', added ? 'currentColor' : 'none');
-      btn.setAttribute('title', added ? 'Remove from wishlist' : 'Add to wishlist');
-      showToast(added ? 'Added to wishlist!' : 'Removed from wishlist', added ? 'success' : 'info');
-    });
-  }
+  document.getElementById('wishlist-btn').addEventListener('click', (event) => {
+    const added = toggleProductWishlist(product);
+    if (added === null) return;
+    const btn = event.currentTarget;
+    btn.classList.toggle('text-red-500', added);
+    btn.classList.toggle('border-red-300', added);
+    btn.classList.toggle('bg-red-50', added);
+    btn.classList.toggle('text-gray-400', !added);
+    btn.classList.toggle('border-gray-200', !added);
+    btn.querySelector('svg').setAttribute('fill', added ? 'currentColor' : 'none');
+    btn.setAttribute('title', added ? 'Remove from wishlist' : 'Add to wishlist');
+  });
 }

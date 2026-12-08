@@ -1,77 +1,82 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-from .schemas import ProductCreateModel, ProductUpdateModel
+import uuid
+from typing import Any
+
+from sqlalchemy import func, or_
+from sqlmodel import desc, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from .models import FeedProduct
-from sqlmodel import select, desc
-from typing import Optional
+from .schemas import ProductSnapshot, StockSnapshot
+
+
+def _like_pattern(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 class FeedService:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
 
-    async def create_product(self, session: AsyncSession, product_data: ProductCreateModel):
-        new_product = FeedProduct(
-            uid=product_data.product_uid,
-            name=product_data.name,
-            description=product_data.description,
-            price=product_data.price,
-            available_quantity=product_data.available_quantity,
-            image_url=product_data.image_url,
-            category_uid=product_data.category_uid,
-            category_name=product_data.category_name,
-        )
-        session.add(new_product)
-        await session.commit()
-        await session.refresh(new_product)
-        return new_product
-    
-    async def get_all(self, session: AsyncSession, category_uid: Optional[str] = None):
+    async def list_products(
+        self,
+        *,
+        query: str | None = None,
+        category_uid: uuid.UUID | None = None,
+        ids: list[uuid.UUID] | None = None,
+    ) -> list[FeedProduct]:
         statement = select(FeedProduct).order_by(desc(FeedProduct.created_at))
-        if category_uid:
+        if query:
+            pattern = _like_pattern(query.strip())
+            statement = statement.where(
+                or_(FeedProduct.name.ilike(pattern), FeedProduct.description.ilike(pattern))
+            )
+        if category_uid is not None:
             statement = statement.where(FeedProduct.category_uid == category_uid)
-        result = await session.execute(statement)
-        return result.scalars().all()
+        if ids is not None:
+            statement = statement.where(FeedProduct.uid.in_(ids))
+        return list((await self.session.exec(statement)).all())
 
-    async def get_one_by_uid(self, uid: str, session: AsyncSession):
-        statement = select(FeedProduct).where(FeedProduct.uid == uid)
-        result = await session.execute(statement)
-        return result.scalar_one_or_none()
+    async def get_product(self, uid: uuid.UUID) -> FeedProduct | None:
+        return await self.session.get(FeedProduct, uid)
 
-    async def update_product(self, session: AsyncSession, product_uid: str, product_data: ProductUpdateModel):
-        statement = select(FeedProduct).where(FeedProduct.uid == product_uid)
-        result = await session.execute(statement)
-        product = result.scalar_one_or_none()
-        if not product:
-            return None
-        if product_data.name is not None:
-            product.name = product_data.name
-        if product_data.description is not None:
-            product.description = product_data.description
-        if product_data.price is not None:
-            product.price = product_data.price
-        if product_data.image_url is not None:
-            product.image_url = product_data.image_url
-        if product_data.category_uid is not None:
-            product.category_uid = product_data.category_uid
-        if product_data.category_name is not None:
-            product.category_name = product_data.category_name
-        session.add(product)
-        await session.commit()
-        await session.refresh(product)
-        return product
+    async def list_categories(self) -> list[dict[str, Any]]:
+        statement = (
+            select(FeedProduct.category_uid, FeedProduct.category_name, func.count())
+            .where(FeedProduct.category_uid.is_not(None))
+            .group_by(FeedProduct.category_uid, FeedProduct.category_name)
+            .order_by(FeedProduct.category_name)
+        )
+        rows = (await self.session.exec(statement)).all()
+        return [{"uid": uid, "name": name, "product_count": count} for uid, name, count in rows]
 
-    async def delete_product(self, session: AsyncSession, product_uid: str):
-        statement = select(FeedProduct).where(FeedProduct.uid == product_uid)
-        result = await session.execute(statement)
-        product = result.scalar_one_or_none()
-        if not product:
-            return None
-        await session.delete(product)
-        await session.commit()
-        return {}
-    
-    async def get_categories(self, session: AsyncSession):
-        statement = select(FeedProduct.category_uid, FeedProduct.category_name).where(
-            FeedProduct.category_name.isnot(None)
-        ).distinct()
-        result = await session.execute(statement)
-        rows = result.all()
-        return [{"uid": row.category_uid, "name": row.category_name} for row in rows]
+    # ----------------------------- event handlers -----------------------------
+
+    async def on_product_upserted(self, payload: dict[str, Any]) -> None:
+        snapshot = ProductSnapshot.model_validate(payload)
+        product = await self.get_product(snapshot.product_uid)
+        if product is None:
+            product = FeedProduct(uid=snapshot.product_uid, available_quantity=0)
+            self.session.add(product)
+        product.name = snapshot.name
+        product.description = snapshot.description
+        product.price = snapshot.price
+        product.image_url = snapshot.image_url
+        product.category_uid = snapshot.category_uid
+        product.category_name = snapshot.category_name
+        if snapshot.available_quantity is not None:
+            product.available_quantity = snapshot.available_quantity
+        await self.session.commit()
+
+    async def on_product_deleted(self, payload: dict[str, Any]) -> None:
+        product = await self.get_product(uuid.UUID(payload["product_uid"]))
+        if product is not None:
+            await self.session.delete(product)
+            await self.session.commit()
+
+    async def on_stock_updated(self, payload: dict[str, Any]) -> None:
+        snapshot = StockSnapshot.model_validate(payload)
+        product = await self.get_product(snapshot.product_uid)
+        if product is not None:
+            product.available_quantity = snapshot.available_quantity
+            await self.session.commit()

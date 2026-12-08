@@ -1,37 +1,43 @@
-from fastapi import FastAPI
-from .routes import product_router
-from .config import Config
-from .rabbit import RabbitMQClient
+import logging
 from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-version = "v1"
-rabbit_client = RabbitMQClient(Config.RABBIT_URL)
+from .config import settings
+from .messaging import EventPublisher
+from .routes import router
+from .storage import ensure_bucket
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+API_VERSION = "v1"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await rabbit_client.connect()
-    app.state.rabbit = rabbit_client
+    events = EventPublisher(settings.RABBIT_URL, "product_events")
+    await events.connect()
+    app.state.events = events
+    await ensure_bucket()
     try:
         yield
     finally:
-        await rabbit_client.close()
+        await events.close()
 
 
-app = FastAPI(
-    title="Product Service",
-    description="A REST API for a product web service",
-    version=version,
-    lifespan=lifespan,
-)
+app = FastAPI(title="Products Service", version=API_VERSION, lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # временно разреши все домены
-    allow_credentials=True,
+    allow_origins=settings.cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-app.include_router(product_router, prefix=f"/api/{version}/products", tags=["products"])
+app.include_router(router, prefix=f"/api/{API_VERSION}/products", tags=["products"])
+
+
+@app.get("/health", tags=["health"])
+async def health():
+    return {"status": "ok"}

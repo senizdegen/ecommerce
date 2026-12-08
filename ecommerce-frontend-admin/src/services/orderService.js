@@ -1,57 +1,54 @@
-import { apiGet, apiPost, apiPatch } from './api.js';
-import { config } from '../config/config.js';
-import { mockOrders } from '../storage/mockData.js';
+import { api, ApiError } from '../core/api.js';
 
-let mockStore = mockOrders.map(o => ({ ...o, items: o.items.map(i => ({ ...i })) }));
+/** Status changes the backend accepts (mirrors orders/src/models.py TRANSITIONS). */
+export const TRANSITIONS = {
+  PENDING: ['PAID', 'CANCELLED'],
+  PAID: ['SHIPPED', 'CANCELLED'],
+  SHIPPED: ['DELIVERED'],
+  DELIVERED: [],
+  CANCELLED: [],
+};
+export const STATUSES = Object.keys(TRANSITIONS);
 
-function normalizeItem(item) {
+function normalizeOrder({ order, items }) {
   return {
-    uid: String(item.uid),
-    productUid: String(item.product_uid),
-    quantity: item.quantity,
-    priceSnapshot: parseFloat(item.price_snapshot),
-  };
-}
-
-function normalizeOrder(entry) {
-  const order = entry.order ?? entry;
-  const items = entry.items ?? [];
-  return {
-    id: String(order.uid),
-    userUid: String(order.user_uid),
+    id: order.uid,
+    userUid: order.user_uid,
     status: order.status,
-    totalAmount: parseFloat(order.total_amount),
+    totalAmount: Number(order.total_amount),
     createdAt: order.created_at,
-    items: items.map(normalizeItem),
+    updatedAt: order.updated_at,
+    items: items.map((item) => ({
+      uid: item.uid,
+      productUid: item.product_uid,
+      name: item.product_name,
+      quantity: item.quantity,
+      priceSnapshot: Number(item.price_snapshot),
+    })),
   };
 }
 
+/** All orders, newest first. */
 export async function getAllOrders() {
-  if (config.MOCK.orders) {
-    return [...mockStore].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  }
-  const data = await apiGet(config.API.order, '/orders/admin/all');
-  return data.map(normalizeOrder);
+  const data = await api('orders', '/admin', { auth: true });
+  return data.map(normalizeOrder).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
-export async function updateOrderStatus(id, newStatus) {
-  if (config.MOCK.orders) {
-    const order = mockStore.find(o => o.id === id);
-    if (!order) throw new Error('Order not found');
-    order.status = newStatus;
-    return { ...order };
+/** Returns null when the order does not exist. */
+export async function getOrder(id) {
+  try {
+    return normalizeOrder(await api('orders', `/admin/${encodeURIComponent(id)}`, { auth: true }));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) return null;
+    throw error;
   }
-  const data = await apiPatch(config.API.order, `/orders/${id}/status`, { status: newStatus });
-  return normalizeOrder(data);
 }
 
-export async function cancelOrder(id) {
-  if (config.MOCK.orders) {
-    const order = mockStore.find(o => o.id === id);
-    if (!order) throw new Error('Order not found');
-    order.status = 'CANCELLED';
-    return { ...order };
-  }
-  const data = await apiPost(config.API.order, `/orders/${id}/cancel`, null);
+export async function updateOrderStatus(id, status) {
+  const data = await api('orders', `/admin/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: { status },
+    auth: true,
+  });
   return normalizeOrder(data);
 }

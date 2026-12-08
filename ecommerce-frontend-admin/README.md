@@ -1,112 +1,61 @@
 # E-Commerce Admin Panel
 
-Admin dashboard for managing products, orders, and customers.
+Admin dashboard for managing products, categories, stock, orders and customers.
 
-Built with **Vite** + **Vanilla JS** + **Tailwind CSS**.
+Built with **Vite** + **Vanilla JS** + **Tailwind CSS** (charts by Chart.js).
 
-## Prerequisites
+## Running
 
-- Node.js 18+
-- All backend microservices running:
+The easiest way is the full stack from the repository root (`docker compose up -d --build`),
+which serves this app at http://localhost:18101. Sign in with `admin@example.com` / `admin12345`.
+Only accounts with admin rights can sign in.
 
-| Service   | URL                          |
-|----------|------------------------------|
-| Auth     | http://localhost:8001        |
-| User     | http://localhost:8002        |
-| Product  | http://localhost:8003        |
-| Cart     | http://localhost:8004        |
-| Order    | http://localhost:8005        |
-| Feed     | http://localhost:8007        |
-
----
-
-## Setup
+For development with hot reload (backend still running in Docker):
 
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Start dev server
-npm run dev
+npm run dev        # http://localhost:3001
 ```
-
-Open http://localhost:3001 in your browser.
-
----
 
 ## Configuration
 
-Edit `src/config/config.js`:
+API base URLs are read from `VITE_API_*` variables at build time; the defaults in
+`src/config/config.js` match the Docker Compose ports. To override them, copy `.env.example`
+to `.env` and edit it.
 
-```js
-export const config = {
-  API: {
-    auth: 'http://localhost:8001/api/v1',
-    user: 'http://localhost:8002/api/v1',
-    product: 'http://localhost:8003/api/v1',
-    feed: 'http://localhost:8007/api/v1/feed',
-    cart: 'http://localhost:8004/api/v1',
-    order: 'http://localhost:8005/api/v1',
-  },
-
-  MOCK: {
-    auth: false,
-    products: false,
-    customers: false,
-    orders: true,
-  },
-
-  APP_NAME: 'AdminPanel',
-};
-```
-
-### Mock System
-
-- true → uses localStorage / mock data  
-- false → uses real backend API  
-
----
+| Variable | Default |
+|----------|---------|
+| `VITE_API_AUTH` | http://localhost:18001/api/v1/auth |
+| `VITE_API_USERS` | http://localhost:18002/api/v1/users |
+| `VITE_API_PRODUCTS` | http://localhost:18003/api/v1/products |
+| `VITE_API_INVENTORY` | http://localhost:18004/api/v1/inventory |
+| `VITE_API_ORDERS` | http://localhost:18006/api/v1/orders |
+| `VITE_API_FEED` | http://localhost:18007/api/v1/feed |
 
 ## Features
 
-- Admin authentication
-- Product management (CRUD)
-- Customer management
-- Order management (partial / mock support)
-- Microservice-based API integration
-- Mock + real API switching
-- Dashboard UI
-
----
+- Dashboard: revenue, orders, customers and products, monthly charts for the last 12 months,
+  best sellers and recent orders (all computed from real orders; cancelled orders are not revenue)
+- Products: create, edit (including stock, category and image) and delete
+- Categories: create, rename, delete (only when no products use them)
+- Orders: filter by status, view details, move through `PENDING → PAID → SHIPPED → DELIVERED`
+  or cancel (stock is returned)
+- Customers: view order history and spend, edit names, email and admin rights, delete accounts
+- Sessions refresh automatically; if admin rights are revoked the session ends
 
 ## Project Structure
 
 ```
 src/
-├── config/        # API + mock configuration
-├── core/          # Auth, router, event bus
-├── services/      # API calls (auth, products, orders, users)
-├── pages/         # Admin pages
-├── components/    # UI components (sidebar, modal, toast)
-├── storage/       # Mock + localStorage
-├── main.js        # Entry point
+├── config/        # API base URLs
+├── core/          # router, event bus, theme, session + API client (token refresh)
+├── lib/           # formatting/escaping and shared render helpers
+├── services/      # auth, products (+ categories, stock), customers, orders
+├── pages/         # admin pages
+├── components/    # sidebar, modal, product form, toast
+├── main.js        # entry point
 └── style.css      # Tailwind styles
 ```
-
----
-
-## API Architecture
-
-This admin panel communicates with multiple microservices:
-
-- Auth Service
-- User Service (customers)
-- Product Service
-- Cart Service
-- Order Service
-- Feed Service
-
----
 
 ## Build
 
@@ -114,15 +63,3 @@ This admin panel communicates with multiple microservices:
 npm run build
 npm run preview
 ```
-
----
-
-## Notes
-
-This project is part of a full-stack ecommerce system:
-
-- customer frontend
-- admin panel (this repo)
-- backend microservices
-
-

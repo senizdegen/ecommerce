@@ -1,3 +1,6 @@
+import { escapeHtml } from '../lib/format.js';
+
+/** Confirmation dialog. `title` and `body` are plain text. */
 export function showModal({ title, body, onConfirm, confirmLabel = 'Confirm', danger = false }) {
   const container = document.getElementById('modal-container');
   if (!container) return;
@@ -11,8 +14,8 @@ export function showModal({ title, body, onConfirm, confirmLabel = 'Confirm', da
         <!-- Header -->
         <div class="px-6 pt-6 pb-4 flex items-start justify-between gap-4">
           <div>
-            <h2 class="text-base font-bold text-gray-900">${title}</h2>
-            <div class="text-sm text-gray-500 mt-1 leading-relaxed">${body}</div>
+            <h2 class="text-base font-bold text-gray-900">${escapeHtml(title)}</h2>
+            <div class="text-sm text-gray-500 mt-1 leading-relaxed">${escapeHtml(body)}</div>
           </div>
           <button id="modal-x" class="flex-shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-all mt-0.5">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -30,7 +33,7 @@ export function showModal({ title, body, onConfirm, confirmLabel = 'Confirm', da
                     ? 'bg-red-500 hover:bg-red-600'
                     : 'bg-gray-900 hover:bg-gray-800'}"
                   style="box-shadow:0 4px 14px rgba(${danger ? '239,68,68' : '17,24,39'},0.25);">
-            ${confirmLabel}
+            ${escapeHtml(confirmLabel)}
           </button>
         </div>
       </div>

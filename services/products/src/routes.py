@@ -1,195 +1,183 @@
-from fastapi import (
-    APIRouter,
-    Depends,
-    status,
-    HTTPException,
-    Request,
-    UploadFile,
-    File,
-    Form,
-)
-from sqlmodel.ext.asyncio.session import AsyncSession
-from .service import ProductService
-from typing import List, Optional
-from .schemas import ProductModel
-from .database import get_session
-from .dependencies import AccessTokenBearer, AdminBearer
-from .minio_client import upload_image, ensure_bucket_exists
-from decimal import Decimal
 import uuid
-from .schemas import ProductModel, CategoryModel  # добавить CategoryModel
+from decimal import Decimal
+from typing import Annotated, Any
 
-product_router = APIRouter()
-product_service = ProductService()
-access_token_bearer = AccessTokenBearer()
-admin_bearer = AdminBearer()
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .database import get_session
+from .schemas import CategoryCreate, CategoryResponse, CategoryUpdate, ProductResponse
+from .security import CurrentUser, require_admin
+from .service import CatalogService
+from .storage import delete_image, upload_image
+
+router = APIRouter()
+
+Price = Annotated[Decimal, Form(gt=0, max_digits=10, decimal_places=2)]
+Name = Annotated[str, Form(min_length=1, max_length=200)]
+Description = Annotated[str, Form(max_length=5000)]
 
 
-@product_router.get("/categories", response_model=List[CategoryModel])
-async def get_categories(
-    session: AsyncSession = Depends(get_session),
-    # публичный — токен не нужен
+def get_service(request: Request, session: AsyncSession = Depends(get_session)) -> CatalogService:
+    return CatalogService(session, request.app.state.events)
+
+
+def parse_category(value: str | None) -> uuid.UUID | None:
+    """Form value -> category uid. Missing/blank means "no category"."""
+    if value is None or value.strip() == "":
+        return None
+    try:
+        return uuid.UUID(value)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid category id")
+
+
+def has_file(image: UploadFile | None) -> bool:
+    return image is not None and bool(image.filename)
+
+
+# ------------------------------ categories ------------------------------
+
+@router.get("/categories", response_model=list[CategoryResponse])
+async def list_categories(service: CatalogService = Depends(get_service)):
+    return await service.list_categories()
+
+
+@router.post("/categories", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
+async def create_category(
+    data: CategoryCreate,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    return await product_service.get_categories(session)
+    return await service.create_category(data)
 
 
-@product_router.get("/", response_model=List[ProductModel])
-async def get_all_products(
-    session: AsyncSession = Depends(get_session),
-    # публичный — токен не нужен
+@router.patch("/categories/{category_uid}", response_model=CategoryResponse)
+async def update_category(
+    category_uid: uuid.UUID,
+    data: CategoryUpdate,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    return await product_service.get_all_products(session)
+    category = await service.get_category_or_404(category_uid)
+    return await service.update_category(category, data)
 
 
-@product_router.get("/{product_uid}", response_model=ProductModel)
-async def get_product(
-    product_uid: str,
-    session: AsyncSession = Depends(get_session),
-    # публичный — токен не нужен
+@router.delete("/categories/{category_uid}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_category(
+    category_uid: uuid.UUID,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    product = await product_service.get_product(product_uid, session)
-    if product:
-        return product
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Product with provided uid not found",
-    )
+    category = await service.get_category_or_404(category_uid)
+    await service.delete_category(category)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@product_router.post("/", status_code=status.HTTP_201_CREATED)
+# ------------------------------- admin ops -------------------------------
+
+@router.post("/admin/resync")
+async def resync_catalog(
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
+):
+    return {"republished": await service.resync()}
+
+
+# ------------------------------- products -------------------------------
+
+@router.get("/", response_model=list[ProductResponse])
+async def list_products(service: CatalogService = Depends(get_service)):
+    return await service.list_products()
+
+
+@router.get("/{product_uid}", response_model=ProductResponse)
+async def get_product(product_uid: uuid.UUID, service: CatalogService = Depends(get_service)):
+    return await service.get_product_or_404(product_uid)
+
+
+@router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
 async def create_product(
-    request: Request,
-    name: str = Form(...),
-    description: str = Form(...),
-    price: str = Form(...),
-    available_quantity: int = Form(...),
-    category_uid: Optional[str] = Form(None),  # добавить
-    image: Optional[UploadFile] = File(None),
-    session: AsyncSession = Depends(get_session),
-    token_details: dict = Depends(admin_bearer),
+    name: Name,
+    price: Price,
+    available_quantity: Annotated[int, Form(ge=0, le=1_000_000)],
+    description: Description = "",
+    category_uid: Annotated[str | None, Form()] = None,
+    image: Annotated[UploadFile | None, File()] = None,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    image_url = None
-    if image and image.filename:
-        ensure_bucket_exists()
-        file_bytes = await image.read()
-        ext = image.filename.rsplit(".", 1)[-1].lower()
-        filename = f"{uuid.uuid4()}.{ext}"
-        image_url = upload_image(file_bytes, filename, image.content_type)
-
-    from .schemas import ProductCreateModel
-
-    product_data = ProductCreateModel(
-        name=name,
-        description=description,
-        price=Decimal(str(price).replace(",", ".")),
-        available_quantity=available_quantity,
-        category_uid=uuid.UUID(category_uid) if category_uid else None,
-    )
-
-    new_product = await product_service.create_product(product_data, image_url, session)
-
-    await request.app.state.rabbit.publish_product_created(
-        {
-            "product_uid": str(new_product.uid),
-            "name": new_product.name,
-            "description": new_product.description,
-            "price": float(new_product.price),
-            "available_quantity": available_quantity,
-            "image_url": new_product.image_url,
-            "category_uid": (
-                str(new_product.category_uid) if new_product.category_uid else None
-            ),
-            "category_name": (
-                new_product.category.name if new_product.category else None
-            ),
-        }
-    )
-
-    return {
-        "message": "Product created successfully",
-        "product": {
-            "uid": str(new_product.uid),
-            "image_url": new_product.image_url,
-            "category_uid": (
-                str(new_product.category_uid) if new_product.category_uid else None
-            ),
-        },
-    }
+    image_url = await upload_image(image) if has_file(image) else None
+    try:
+        return await service.create_product(
+            name=name.strip(),
+            description=description.strip(),
+            price=price,
+            available_quantity=available_quantity,
+            category_uid=parse_category(category_uid),
+            image_url=image_url,
+        )
+    except Exception:
+        await delete_image(image_url)
+        raise
 
 
-@product_router.patch("/{product_uid}", response_model=ProductModel)
+@router.patch("/{product_uid}", response_model=ProductResponse)
 async def update_product(
-    product_uid: str,
-    request: Request,
-    name: str = Form(...),
-    description: str = Form(...),
-    price: str = Form(...),
-    category_uid: Optional[str] = Form(None),  # добавить
-    image: Optional[UploadFile] = File(None),
-    session: AsyncSession = Depends(get_session),
-    token_details: dict = Depends(admin_bearer),
+    product_uid: uuid.UUID,
+    name: Annotated[str | None, Form(min_length=1, max_length=200)] = None,
+    description: Annotated[str | None, Form(max_length=5000)] = None,
+    price: Annotated[Decimal | None, Form(gt=0, max_digits=10, decimal_places=2)] = None,
+    category_uid: Annotated[str | None, Form()] = None,
+    clear_category: Annotated[bool, Form()] = False,
+    remove_image: Annotated[bool, Form()] = False,
+    image: Annotated[UploadFile | None, File()] = None,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    image_url = None
-    if image and image.filename:
-        ensure_bucket_exists()
-        file_bytes = await image.read()
-        ext = image.filename.rsplit(".", 1)[-1].lower()
-        filename = f"{uuid.uuid4()}.{ext}"
-        image_url = upload_image(file_bytes, filename, image.content_type)
+    """Partial update. Omitted fields are kept.
 
-    from .schemas import ProductUpdateModel
+    Form posts cannot send an explicit null, so clearing uses flags:
+    clear_category=true removes the category, remove_image=true removes the image.
+    """
+    product = await service.get_product_or_404(product_uid)
+    old_image = product.image_url
 
-    product_data = ProductUpdateModel(
-        name=name,
-        description=description,
-        price=Decimal(str(price).replace(",", ".")),
-        category_uid=uuid.UUID(category_uid) if category_uid else None,
-    )
+    changes: dict[str, Any] = {}
+    if name is not None:
+        changes["name"] = name.strip()
+    if description is not None:
+        changes["description"] = description.strip()
+    if price is not None:
+        changes["price"] = price
+    if clear_category:
+        changes["category_uid"] = None
+    elif category_uid is not None:
+        changes["category_uid"] = parse_category(category_uid)
+    if has_file(image):
+        changes["image_url"] = await upload_image(image)
+    elif remove_image:
+        changes["image_url"] = None
 
-    updated_product = await product_service.update_product(
-        product_uid, product_data, image_url, session
-    )
-    if not updated_product:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Product with provided uid not found",
-        )
-
-    await request.app.state.rabbit.publish_product_updated(
-        {
-            "product_uid": str(updated_product.uid),
-            "name": updated_product.name,
-            "description": updated_product.description,
-            "price": float(updated_product.price),
-            "image_url": updated_product.image_url,
-            "category_uid": (
-                str(updated_product.category_uid)
-                if updated_product.category_uid
-                else None
-            ),
-            "category_name": (
-                updated_product.category.name if updated_product.category else None
-            ),
-        }
-    )
-
-    return updated_product
+    try:
+        updated = await service.update_product(product, changes)
+    except Exception:
+        if "image_url" in changes:
+            await delete_image(changes["image_url"])
+        raise
+    if "image_url" in changes and old_image != updated.image_url:
+        await delete_image(old_image)
+    return updated
 
 
-@product_router.delete("/{product_uid}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{product_uid}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_product(
-    product_uid: str,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-    token_details: dict = Depends(admin_bearer),  # только админ
+    product_uid: uuid.UUID,
+    _: CurrentUser = Depends(require_admin),
+    service: CatalogService = Depends(get_service),
 ):
-    response = await product_service.delete_product(product_uid, session)
-    if response is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Product with provided uid not found",
-        )
-
-    await request.app.state.rabbit.publish_product_deleted({"product_uid": product_uid})
-
-    return {}
+    product = await service.get_product_or_404(product_uid)
+    image_url = product.image_url
+    await service.delete_product(product)
+    await delete_image(image_url)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

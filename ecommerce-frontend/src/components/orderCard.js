@@ -1,3 +1,5 @@
+import { escapeHtml, formatDate, formatPrice, shortId } from '../lib/format.js';
+
 const statusConfig = {
   PENDING:   { color: 'bg-amber-50 text-amber-700 border-amber-200',        dot: 'bg-amber-400'   },
   PAID:      { color: 'bg-blue-50 text-blue-700 border-blue-200',           dot: 'bg-blue-400'    },
@@ -7,13 +9,13 @@ const statusConfig = {
 };
 
 export function orderCard(order) {
-  const displayId = order.uid ? order.uid.slice(0, 8) : '—';
-  const amount = typeof order.totalAmount === 'number' ? order.totalAmount : parseFloat(order.totalAmount ?? 0);
-  const date = order.createdAt ? order.createdAt.slice(0, 10) : '—';
+  const displayId = shortId(order.uid);
+  const amount = order.totalAmount;
+  const date = formatDate(order.createdAt);
   const status = order.status || 'PENDING';
   const cfg = statusConfig[status] || { color: 'bg-gray-100 text-gray-700 border-gray-200', dot: 'bg-gray-400' };
   const itemCount = order.items?.length ?? 0;
-  const cardId = `order-${displayId}`;
+  const cardId = `order-${escapeHtml(order.uid)}`;
 
   const steps = ['PENDING', 'PAID', 'SHIPPED', 'DELIVERED'];
   const stepIndex = steps.indexOf(status);
@@ -63,24 +65,26 @@ export function orderCard(order) {
       ${order.items.map(item => `
         <div class="flex items-center gap-4 py-3 border-b border-gray-50 last:border-0">
           <div class="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center flex-shrink-0 overflow-hidden">
-            ${item.image
-              ? `<img src="${item.image}" alt="${item.name || ''}" class="w-full h-full object-contain p-1" />`
-              : `<svg class="w-6 h-6 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>`
-            }
+            ${`<svg class="w-6 h-6 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg>`
+}
           </div>
           <div class="flex-1 min-w-0">
-            <p class="text-sm font-medium text-gray-800 truncate">${item.name || item.productUid}</p>
-            <p class="text-xs text-gray-400 mt-0.5">Qty: ${item.quantity}</p>
+            <a href="#/product/${escapeHtml(item.productUid)}" class="text-sm font-medium text-gray-800 truncate block hover:text-red-500">${escapeHtml(item.name)}</a>
+            <p class="text-xs text-gray-400 mt-0.5">${item.quantity} × ${formatPrice(item.priceSnapshot)}</p>
           </div>
           <p class="text-sm font-semibold text-gray-800 flex-shrink-0">
-            $${(parseFloat(item.priceSnapshot) * item.quantity).toFixed(2)}
+            ${formatPrice(item.priceSnapshot * item.quantity)}
           </p>
         </div>
       `).join('')}
     </div>
   ` : '<p class="text-sm text-gray-400">No item details available.</p>';
 
-  const shipping = amount > 50 ? 0 : 5.99;
+  const cancelButton = status === 'PENDING' ? `
+          <button data-action="cancel-order" data-order-uid="${escapeHtml(order.uid)}"
+                  class="mt-4 w-full text-sm font-medium text-red-500 border border-red-200 rounded-xl py-2.5 hover:bg-red-50 transition-colors">
+            Cancel order
+          </button>` : '';
 
   return `
     <div class="border border-gray-100 rounded-2xl shadow-sm overflow-hidden mb-4 bg-white hover:shadow-md transition-shadow">
@@ -104,7 +108,7 @@ export function orderCard(order) {
             </div>
           </div>
           <div class="flex items-center gap-4 flex-shrink-0">
-            <span class="text-base font-bold text-gray-900">$${amount.toFixed(2)}</span>
+            <span class="text-base font-bold text-gray-900">${formatPrice(amount)}</span>
             <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
             </svg>
@@ -127,17 +131,18 @@ export function orderCard(order) {
           <div class="space-y-2 text-sm">
             <div class="flex justify-between text-gray-500">
               <span>Subtotal</span>
-              <span>$${(amount - shipping).toFixed(2)}</span>
+              <span>${formatPrice(amount)}</span>
             </div>
             <div class="flex justify-between text-gray-500">
               <span>Shipping</span>
-              <span>${shipping === 0 ? '<span class="text-green-500">Free</span>' : `$${shipping.toFixed(2)}`}</span>
+              <span class="text-green-500">Free</span>
             </div>
             <div class="flex justify-between font-bold text-gray-900 border-t border-gray-200 pt-2 mt-2">
               <span>Total</span>
-              <span>$${amount.toFixed(2)}</span>
+              <span>${formatPrice(amount)}</span>
             </div>
           </div>
+          ${cancelButton}
         </div>
       </div>
     </div>

@@ -1,16 +1,18 @@
-import { getUser, isLoggedIn } from '../core/auth.js';
+import { getUser, isLoggedIn } from '../core/session.js';
 import { eventBus } from '../core/eventBus.js';
 import { getCount as getCartCount } from '../services/cartService.js';
 import { getCount as getWishlistCount } from '../services/wishlistService.js';
 import { logout } from '../services/authService.js';
 import { navigate } from '../core/router.js';
+import { escapeHtml } from '../lib/format.js';
 
 function getNavbarHTML() {
   const loggedIn = isLoggedIn();
   const user = getUser();
   const cartCount = getCartCount();
   const wishlistCount = getWishlistCount();
-  const displayName = user ? (user.firstName || user.email || 'Account') : '';
+  const displayName = escapeHtml(user ? (user.firstName || user.email || 'Account') : '');
+  const email = escapeHtml(user?.email || '');
   const currentHash = window.location.hash || '#/';
 
   const isActive = (href) => currentHash === href || (href !== '#/' && currentHash.startsWith(href));
@@ -30,13 +32,13 @@ function getNavbarHTML() {
     ? `
       <div class="relative group">
         <button class="w-8 h-8 rounded-full bg-gradient-to-br from-red-400 to-red-600 text-white flex items-center justify-center text-sm font-bold focus:outline-none shadow-sm">
-          ${displayName.charAt(0).toUpperCase()}
+          ${escapeHtml((user?.firstName || user?.email || '?').charAt(0).toUpperCase())}
         </button>
         <div class="absolute right-0 top-full mt-2 w-48 bg-white border border-gray-100 rounded-2xl shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50 py-1.5 overflow-hidden"
              style="transform-origin:top right;">
           <div class="px-4 py-2.5 border-b border-gray-100 mb-1">
             <p class="text-xs font-semibold text-gray-900 truncate">${displayName}</p>
-            <p class="text-xs text-gray-400 truncate">${user?.email || ''}</p>
+            <p class="text-xs text-gray-400 truncate">${email}</p>
           </div>
           <a href="#/profile" class="flex items-center gap-2.5 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors">
             <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
@@ -129,7 +131,7 @@ function getNavbarHTML() {
             ? `<div class="flex items-center justify-between px-3 py-2">
                  <div>
                    <p class="text-sm font-semibold text-gray-900">${displayName}</p>
-                   <p class="text-xs text-gray-400">${user?.email || ''}</p>
+                   <p class="text-xs text-gray-400">${email}</p>
                  </div>
                  <button id="mobile-logout-btn" class="text-xs font-medium text-red-500 hover:text-red-600 transition-colors px-3 py-1.5 rounded-lg border border-red-100 hover:bg-red-50">Logout</button>
                </div>`
@@ -141,16 +143,16 @@ function getNavbarHTML() {
   `;
 }
 
-function updateCartBadge(cart) {
-  const count = cart ? cart.reduce((s, i) => s + i.qty, 0) : getCartCount();
+function updateCartBadge() {
+  const count = getCartCount();
   const badge = document.getElementById('cart-count');
   if (!badge) return;
   badge.textContent = count;
   count > 0 ? badge.classList.remove('hidden') : badge.classList.add('hidden');
 }
 
-function updateWishlistBadge(list) {
-  const count = Array.isArray(list) ? list.length : getWishlistCount();
+function updateWishlistBadge() {
+  const count = getWishlistCount();
   const badge = document.getElementById('wishlist-count');
   if (!badge) return;
   badge.textContent = count;
@@ -205,7 +207,8 @@ export function renderNavbar() {
   if (!navbarEventsRegistered) {
     navbarEventsRegistered = true;
     eventBus.on('auth:changed', () => renderNavbar());
-    eventBus.on('cart:updated', (cart) => updateCartBadge(cart));
-    eventBus.on('wishlist:updated', (list) => updateWishlistBadge(list));
+    eventBus.on('route:changed', () => renderNavbar());
+    eventBus.on('cart:updated', updateCartBadge);
+    eventBus.on('wishlist:updated', updateWishlistBadge);
   }
 }

@@ -1,17 +1,20 @@
 import './style.css';
-import { initRouter } from './core/router.js';
-import { renderSidebar } from './components/sidebar.js';
-import { lsSet } from './storage/localStorage.js';
-import { mockProducts, mockUsers, mockOrders, mockAdminUsers } from './storage/mockData.js';
+import { initRouter, navigate, currentPath } from './core/router.js';
+import { eventBus } from './core/eventBus.js';
+import { isLoggedIn, clearSession } from './core/session.js';
 import { initTheme } from './core/theme.js';
+import { showToast } from './components/toast.js';
 
 initTheme();
 
-// Always reseed to get latest mock data
-lsSet('products', mockProducts);
-lsSet('users', mockUsers);
-lsSet('orders', mockOrders);
-lsSet('admin_users', mockAdminUsers);
+// Drop a stale session before the first render.
+if (!isLoggedIn()) clearSession();
 
-renderSidebar();
+// Any API call can discover that the session is gone (refresh token expired or revoked).
+eventBus.on('auth:expired', () => {
+  showToast('Your session has expired. Please sign in again.', 'error');
+  const path = currentPath();
+  if (!path.startsWith('/login')) navigate(`/login?redirect=${encodeURIComponent(path)}`);
+});
+
 initRouter();

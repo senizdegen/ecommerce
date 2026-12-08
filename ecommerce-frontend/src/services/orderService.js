@@ -1,139 +1,47 @@
-import { config } from '../config/config.js';
-import { apiGet, apiPost } from './api.js';
-import { lsGetAll, lsSet } from '../storage/localStorage.js';
-import { clearCart } from './cartService.js';
+import { api, ApiError } from '../core/api.js';
+import { loadCart } from './cartService.js';
 
-const ORDERS_KEY = 'orders';
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-function normalizeApiOrder(order) {
+function normalize(entry) {
+  const { order, items } = entry;
   return {
-    uid: String(order.uid),
-    userUid: String(order.user_uid),
+    uid: order.uid,
     status: order.status,
-    totalAmount: parseFloat(order.total_amount),
+    totalAmount: Number(order.total_amount),
     createdAt: order.created_at,
     updatedAt: order.updated_at,
-  };
-}
-
-function normalizeApiItem(item) {
-  return {
-    uid: String(item.uid),
-    orderUid: String(item.order_uid),
-    productUid: String(item.product_uid),
-    name: item.product_name ?? 'Unknown',
-    quantity: item.quantity,
-    priceSnapshot: parseFloat(item.price_snapshot),
-  };
-}
-
-// ── Mock implementations ─────────────────────────────────────────────────────
-
-function mockCheckout(cartItems, total) {
-  const orders = lsGetAll(ORDERS_KEY);
-  const orderUid = 'o' + Date.now();
-
-  const newOrder = {
-    order: {
-      uid: orderUid,
-      status: 'PENDING',
-      totalAmount: parseFloat(total.toFixed(2)),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    items: cartItems.map(item => ({
-      uid: 'i' + Date.now() + Math.random(),
-      orderUid,
-      productUid: item.productId,
-      name: item.name,
-      image: item.image,
-      quantity: item.qty,
-      priceSnapshot: item.price,
+    items: items.map((item) => ({
+      uid: item.uid,
+      productUid: item.product_uid,
+      name: item.product_name || 'Product',
+      quantity: item.quantity,
+      priceSnapshot: Number(item.price_snapshot),
     })),
   };
-
-  orders.push(newOrder);
-  lsSet(ORDERS_KEY, orders);
-  clearCart();
-  return newOrder;
 }
 
-function mockGetOrders() {
-  return lsGetAll(ORDERS_KEY).map(entry => ({ ...entry.order, items: entry.items }));
-}
-
-function mockGetOrderByUid(uid) {
-  const orders = lsGetAll(ORDERS_KEY);
-  return orders.find(entry => entry.order.uid === String(uid)) || null;
-}
-
-function mockCancelOrder(uid) {
-  const orders = lsGetAll(ORDERS_KEY);
-  const entry = orders.find(e => e.order.uid === String(uid));
-
-  if (!entry) return null;
-  if (entry.order.status === 'CANCELLED') throw new Error('Order is already cancelled');
-  if (entry.order.status === 'PAID') throw new Error('Paid order cannot be cancelled');
-
-  entry.order.status = 'CANCELLED';
-  entry.order.updatedAt = new Date().toISOString();
-  lsSet(ORDERS_KEY, orders);
-  return entry;
-}
-
-// ── Real API implementations ─────────────────────────────────────────────────
-
-async function apiCheckout() {
-  const data = await apiPost(config.API.order, '/orders/checkout', null);
-  return {
-    order: normalizeApiOrder(data.order),
-    items: data.items.map(normalizeApiItem),
-  };
-}
-
-async function apiGetOrders() {
-  const data = await apiGet(config.API.order, '/orders/');
-  return data.map(entry => ({
-    ...normalizeApiOrder(entry.order),
-    items: entry.items.map(normalizeApiItem),
-  }));
-}
-
-async function apiGetOrderByUid(uid) {
-  const data = await apiGet(config.API.order, `/orders/${uid}`);
-  return {
-    order: normalizeApiOrder(data.order),
-    items: data.items.map(normalizeApiItem),
-  };
-}
-
-async function apiCancelOrder(uid) {
-  const data = await apiPost(config.API.order, `/orders/${uid}/cancel`, null);
-  return {
-    order: normalizeApiOrder(data.order),
-    items: data.items.map(normalizeApiItem),
-  };
-}
-
-// ── Public API ────────────────────────────────────────────────────────────────
-
-export async function checkout(cartItems, total) {
-  if (config.MOCK.order) return mockCheckout(cartItems, total);
-  const result = await apiCheckout();
-  clearCart();
-  return result;
+export async function checkout() {
+  try {
+    return normalize(await api('orders', '/checkout', { method: 'POST', auth: true }));
+  } finally {
+    // The server empties the cart on success; on failure stock may have changed.
+    await loadCart().catch(() => {});
+  }
 }
 
 export async function getOrders() {
-  return config.MOCK.order ? mockGetOrders() : apiGetOrders();
+  return (await api('orders', '/', { auth: true })).map(normalize);
 }
 
-export async function getOrderByUid(uid) {
-  return config.MOCK.order ? mockGetOrderByUid(uid) : apiGetOrderByUid(uid);
+/** Returns null when the order does not exist or belongs to someone else. */
+export async function getOrder(uid) {
+  try {
+    return normalize(await api('orders', `/${encodeURIComponent(uid)}`, { auth: true }));
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 422)) return null;
+    throw error;
+  }
 }
 
 export async function cancelOrder(uid) {
-  return config.MOCK.order ? mockCancelOrder(uid) : apiCancelOrder(uid);
+  return normalize(await api('orders', `/${uid}/cancel`, { method: 'POST', auth: true }));
 }

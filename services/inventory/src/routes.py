@@ -1,50 +1,65 @@
-from fastapi import APIRouter
-from .service import InventoryService
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from uuid import UUID
-from .schemas import InventoryCreate, ReserveRequest, StockUpdate
+import uuid
+
+from fastapi import APIRouter, Depends, Request, Response, status
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from .database import get_session
+from .schemas import InventoryResponse, StockBatch, StockSet
+from .security import CurrentUser, require_admin, require_internal
+from .service import InventoryService
 
-inventory_router = APIRouter()
-inventory_service = InventoryService()
+router = APIRouter()
+internal = APIRouter(dependencies=[Depends(require_internal)])
 
-@inventory_router.post("/")
-async def create_inventory(
-    data: InventoryCreate, session: AsyncSession = Depends(get_session)
+
+def get_service(request: Request, session: AsyncSession = Depends(get_session)) -> InventoryService:
+    return InventoryService(session, request.app.state.events)
+
+
+@router.get("/{product_uid}", response_model=InventoryResponse)
+async def get_inventory(product_uid: uuid.UUID, service: InventoryService = Depends(get_service)):
+    return await service.get_or_404(product_uid)
+
+
+@router.put("/{product_uid}/stock", response_model=InventoryResponse)
+async def set_stock(
+    product_uid: uuid.UUID,
+    data: StockSet,
+    _: CurrentUser = Depends(require_admin),
+    service: InventoryService = Depends(get_service),
 ):
-    existing = await inventory_service.find_inventory(session, data.product_uid)
-    if existing:
-        raise HTTPException(status_code=400, detail="Already exists")
-
-    return await inventory_service.create_inventory(session, data)
-
-@inventory_router.get("/{product_id}")
-async def get_inventory(product_id: UUID, session: AsyncSession = Depends(get_session)):
-    inv = await inventory_service.get_inventory(session, product_id)
-    if not inv:
-        raise HTTPException(404, "Not found")
-    return inv
+    return await service.set_available(product_uid, data.available_quantity)
 
 
-@inventory_router.post("/add-stock")
-async def add_stock(data: StockUpdate, session: AsyncSession = Depends(get_session)):
-    return await inventory_service.add_stock(session, data.product_uid, data.quantity)
+@router.post("/admin/resync")
+async def resync(
+    _: CurrentUser = Depends(require_admin),
+    service: InventoryService = Depends(get_service),
+):
+    return {"republished": await service.resync()}
 
 
-@inventory_router.post("/reserve")
-async def reserve(data: ReserveRequest, session: AsyncSession = Depends(get_session)):
-    try:
-        return await inventory_service.reserve(session, data.product_uid, data.quantity)
-    except Exception as e:
-        raise HTTPException(400, str(e))
+# Service-to-service endpoints (orders service), guarded by X-Internal-Token.
+
+@internal.post("/reserve", status_code=status.HTTP_204_NO_CONTENT)
+async def reserve(data: StockBatch, service: InventoryService = Depends(get_service)):
+    await service.reserve(data.items)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@inventory_router.post("/release")
-async def release(data: ReserveRequest, session: AsyncSession = Depends(get_session)):
-    return await inventory_service.release(session, data.product_uid, data.quantity)
+@internal.post("/release", status_code=status.HTTP_204_NO_CONTENT)
+async def release(data: StockBatch, service: InventoryService = Depends(get_service)):
+    await service.release(data.items)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@inventory_router.post("/confirm")
-async def confirm(data: ReserveRequest, session: AsyncSession = Depends(get_session)):
-    return await inventory_service.confirm(session, data.product_uid, data.quantity)
+@internal.post("/confirm", status_code=status.HTTP_204_NO_CONTENT)
+async def confirm(data: StockBatch, service: InventoryService = Depends(get_service)):
+    await service.confirm(data.items)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@internal.post("/restock", status_code=status.HTTP_204_NO_CONTENT)
+async def restock(data: StockBatch, service: InventoryService = Depends(get_service)):
+    await service.restock(data.items)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

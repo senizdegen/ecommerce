@@ -1,207 +1,200 @@
-from sqlalchemy import select, desc
-from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import HTTPException, status
-from datetime import datetime
-from decimal import Decimal
+import asyncio
+import logging
 import uuid
+from decimal import Decimal
+from typing import Any
 
-from .models import Order, OrderItem
-from .clients.cart_client import CartClient
-from .clients.inventory_client import InventoryClient
-from .clients.product_client import ProductClient
+from fastapi import HTTPException, status
+from sqlmodel import desc, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .clients import CartClient, InventoryClient, InventoryError, ProductClient
+from .models import TRANSITIONS, Order, OrderItem, OrderStatus
+
+logger = logging.getLogger(__name__)
+
+CENT = Decimal("0.01")
 
 
 class OrderService:
-    def __init__(self):
-        self.cart_client = CartClient()
-        self.inventory_client = InventoryClient()
-        self.product_client = ProductClient()
+    def __init__(
+        self,
+        session: AsyncSession,
+        cart: CartClient,
+        products: ProductClient,
+        inventory: InventoryClient,
+    ) -> None:
+        self.session = session
+        self.cart = cart
+        self.products = products
+        self.inventory = inventory
 
-    async def get_orders_by_user(self, user_uid: str, session: AsyncSession):
-        statement = select(Order).where(Order.user_uid == user_uid).order_by(desc(Order.created_at))
-        result = await session.execute(statement)
-        orders = result.scalars().all()
+    # ------------------------------- reading -------------------------------
 
-        result_list = []
-        for order in orders:
-            items_stmt = select(OrderItem).where(OrderItem.order_uid == order.uid)
-            items_result = await session.execute(items_stmt)
-            items = items_result.scalars().all()
-            result_list.append({"order": order, "items": items})
-
-        return result_list
-
-    async def get_order_by_uid(self, order_uid: str, user_uid: str, session: AsyncSession):
-        try:
-            order_uuid = uuid.UUID(order_uid)
-            user_uuid = uuid.UUID(user_uid)
-        except ValueError:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid uid was provided"
-            )
-
-        statement = select(Order).where(
-            Order.uid == order_uuid,
-            Order.user_uid == user_uuid
+    async def _with_items(self, orders: list[Order]) -> list[dict[str, Any]]:
+        if not orders:
+            return []
+        statement = (
+            select(OrderItem)
+            .where(OrderItem.order_uid.in_([order.uid for order in orders]))
+            .order_by(OrderItem.created_at)
         )
-        result = await session.execute(statement)
-        order = result.scalars().first()
+        items_by_order: dict[uuid.UUID, list[OrderItem]] = {order.uid: [] for order in orders}
+        for item in (await self.session.exec(statement)).all():
+            items_by_order[item.order_uid].append(item)
+        return [{"order": order, "items": items_by_order[order.uid]} for order in orders]
 
+    async def list_orders(
+        self,
+        user_uid: uuid.UUID | None = None,
+        status_filter: OrderStatus | None = None,
+    ) -> list[dict[str, Any]]:
+        statement = select(Order).order_by(desc(Order.created_at))
+        if user_uid is not None:
+            statement = statement.where(Order.user_uid == user_uid)
+        if status_filter is not None:
+            statement = statement.where(Order.status == status_filter.value)
+        return await self._with_items(list((await self.session.exec(statement)).all()))
+
+    async def _get_order(
+        self, order_uid: uuid.UUID, user_uid: uuid.UUID | None, *, lock: bool = False
+    ) -> Order:
+        statement = select(Order).where(Order.uid == order_uid)
+        if user_uid is not None:
+            statement = statement.where(Order.user_uid == user_uid)
+        if lock:
+            statement = statement.with_for_update()
+        order = (await self.session.exec(statement)).first()
         if order is None:
-            return None
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
+        return order
 
-        items_statement = select(OrderItem).where(OrderItem.order_uid == order.uid)
-        items_result = await session.execute(items_statement)
-        items = items_result.scalars().all()
+    async def get_order(self, order_uid: uuid.UUID, user_uid: uuid.UUID | None = None) -> dict[str, Any]:
+        return (await self._with_items([await self._get_order(order_uid, user_uid)]))[0]
 
-        return {"order": order, "items": items}
+    # ------------------------------- checkout -------------------------------
 
-    async def checkout(self, user_uid: str, access_token: str, session: AsyncSession):
-        cart_data = await self.cart_client.get_my_cart(access_token)
+    async def checkout(self, user_uid: uuid.UUID, access_token: str) -> dict[str, Any]:
+        cart_items = await self.cart.get_items(access_token)
+        if not cart_items:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Your cart is empty")
 
-        cart = cart_data["cart"]
-        items = cart_data["items"]
+        lines = [(uuid.UUID(item["product_uid"]), int(item["quantity"])) for item in cart_items]
+        products = await asyncio.gather(*(self.products.get(uid) for uid, _ in lines))
+        names = {uid: product["name"] for (uid, _), product in zip(lines, products) if product}
 
-        if not items:
+        missing = [uid for (uid, _), product in zip(lines, products) if product is None]
+        if missing:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cart is empty"
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Some products in your cart are no longer available. Please review your cart.",
             )
-
-        reserved_items = []
-        total_amount = Decimal("0.00")
 
         try:
-            for item in items:
-                await self.inventory_client.reserve(
-                    product_uid=item["product_uid"],
-                    quantity=item["quantity"]
-                )
-                reserved_items.append(item)
+            await self.inventory.reserve(lines)
+        except InventoryError as error:
+            raise self._stock_error(error, names)
 
+        try:
+            # Explicit uid: column defaults only apply at INSERT, but the items need it now.
             order = Order(
-                user_uid=uuid.UUID(user_uid),
-                status="PENDING",
-                total_amount=Decimal("0.00")
+                uid=uuid.uuid4(),
+                user_uid=user_uid,
+                status=OrderStatus.PENDING.value,
+                total_amount=Decimal("0"),
             )
-            session.add(order)
-            await session.commit()
-            await session.refresh(order)
-
-            order_items = []
-
-            for item in items:
-                product = await self.product_client.get_product(item["product_uid"])
-                product_name = product["name"] if product else "Unknown"
-                price_snapshot = Decimal(str(product["price"])) if product else Decimal("0.00")
-                line_total = price_snapshot * item["quantity"]
-                total_amount += line_total
-
-                order_item = OrderItem(
-                    order_uid=order.uid,
-                    product_uid=uuid.UUID(item["product_uid"]),
-                    product_name=product_name,
-                    quantity=item["quantity"],
-                    price_snapshot=price_snapshot
+            self.session.add(order)
+            total = Decimal("0")
+            items = []
+            for (product_uid, quantity), product in zip(lines, products):
+                price = Decimal(str(product["price"])).quantize(CENT)
+                total += price * quantity
+                items.append(
+                    OrderItem(
+                        order_uid=order.uid,
+                        product_uid=product_uid,
+                        product_name=product["name"],
+                        quantity=quantity,
+                        price_snapshot=price,
+                    )
                 )
-                session.add(order_item)
-                order_items.append(order_item)
-
-            order.total_amount = total_amount
-            order.updated_at = datetime.now()
-
-            await session.commit()
-
-            for order_item in order_items:
-                await session.refresh(order_item)
-
-            await self.cart_client.clear_cart(access_token)
-
-            return {"order": order, "items": order_items}
-
+            order.total_amount = total.quantize(CENT)
+            self.session.add_all(items)
+            await self.session.commit()
         except Exception:
-            for item in reserved_items:
-                await self.inventory_client.release(
-                    product_uid=item["product_uid"],
-                    quantity=item["quantity"]
-                )
+            await self.session.rollback()
+            await self._safe_release(lines)
             raise
 
-    async def get_all_orders(self, session: AsyncSession):
-        statement = select(Order).order_by(desc(Order.created_at))
-        result = await session.execute(statement)
-        orders = result.scalars().all()
+        # The order exists now; a failure to empty the cart must not fail the checkout.
+        try:
+            await self.cart.clear(access_token)
+        except Exception:
+            logger.warning("Order %s placed but cart could not be cleared", order.uid, exc_info=True)
 
-        result_list = []
-        for order in orders:
-            items_stmt = select(OrderItem).where(OrderItem.order_uid == order.uid)
-            items_result = await session.execute(items_stmt)
-            items = items_result.scalars().all()
-            result_list.append({"order": order, "items": items})
+        return await self.get_order(order.uid)
 
-        return result_list
+    async def _safe_release(self, lines: list[tuple[uuid.UUID, int]]) -> None:
+        try:
+            await self.inventory.release(lines)
+        except Exception:
+            logger.exception("Could not release reserved stock %s", lines)
 
-    async def update_order_status(self, order_uid: str, new_status: str, session: AsyncSession):
-        VALID_STATUSES = {"PENDING", "PAID", "CANCELLED"}
-        if new_status not in VALID_STATUSES:
+    @staticmethod
+    def _stock_error(error: InventoryError, names: dict[uuid.UUID, str]) -> HTTPException:
+        affected = [names.get(uuid.UUID(uid), "a product") for uid in error.product_uids]
+        if error.status_code == status.HTTP_409_CONFLICT:
+            detail = f"Not enough stock for: {', '.join(affected)}" if affected else error.message
+        else:
+            detail = "Some products in your cart are no longer available. Please review your cart."
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+    # ---------------------------- status changes ----------------------------
+
+    async def cancel_own_order(self, order_uid: uuid.UUID, user_uid: uuid.UUID) -> dict[str, Any]:
+        order = await self._get_order(order_uid, user_uid, lock=True)
+        if order.status != OrderStatus.PENDING:
+            await self.session.rollback()
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid status. Must be one of: {', '.join(VALID_STATUSES)}"
+                detail="Only pending orders can be cancelled",
             )
+        return await self._transition(order, OrderStatus.CANCELLED)
+
+    async def change_status(self, order_uid: uuid.UUID, new_status: OrderStatus) -> dict[str, Any]:
+        order = await self._get_order(order_uid, None, lock=True)
+        return await self._transition(order, new_status)
+
+    async def _transition(self, order: Order, new_status: OrderStatus) -> dict[str, Any]:
+        current = OrderStatus(order.status)
+        if new_status not in TRANSITIONS[current]:
+            await self.session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Cannot change order status from {current} to {new_status}",
+            )
+
+        items = (await self.session.exec(select(OrderItem).where(OrderItem.order_uid == order.uid))).all()
+        lines = [(item.product_uid, item.quantity) for item in items]
 
         try:
-            order_uuid = uuid.UUID(order_uid)
-        except ValueError:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid uid")
-
-        result = await session.execute(select(Order).where(Order.uid == order_uuid))
-        order = result.scalars().first()
-
-        if order is None:
-            return None
-
-        items_result = await session.execute(select(OrderItem).where(OrderItem.order_uid == order.uid))
-        items = items_result.scalars().all()
-
-        order.status = new_status
-        order.updated_at = datetime.now()
-        await session.commit()
-        await session.refresh(order)
-
-        return {"order": order, "items": items}
-
-    async def cancel_order(self, order_uid: str, user_uid: str, session: AsyncSession):
-        order_data = await self.get_order_by_uid(order_uid, user_uid, session)
-
-        if order_data is None:
-            return None
-
-        order = order_data["order"]
-        items = order_data["items"]
-
-        if order.status == "CANCELLED":
+            if current == OrderStatus.PENDING and new_status == OrderStatus.PAID:
+                await self.inventory.confirm(lines)
+            elif current == OrderStatus.PENDING and new_status == OrderStatus.CANCELLED:
+                await self.inventory.release(lines)
+            elif current == OrderStatus.PAID and new_status == OrderStatus.CANCELLED:
+                await self.inventory.restock(lines)
+        except InventoryError as error:
+            await self.session.rollback()
+            logger.error("Inventory rejected %s -> %s for %s: %s", current, new_status, order.uid, error)
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Order is already cancelled"
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Inventory could not apply this change: {error.message}",
             )
+        except Exception:
+            await self.session.rollback()
+            raise
 
-        if order.status == "PAID":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Paid order cannot be cancelled"
-            )
-
-        for item in items:
-            await self.inventory_client.release(
-                product_uid=str(item.product_uid),
-                quantity=item.quantity
-            )
-
-        order.status = "CANCELLED"
-        order.updated_at = datetime.now()
-
-        await session.commit()
-        await session.refresh(order)
-
-        return {"order": order, "items": items}
+        order.status = new_status.value
+        await self.session.commit()
+        return await self.get_order(order.uid)

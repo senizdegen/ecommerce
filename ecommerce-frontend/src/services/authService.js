@@ -1,112 +1,55 @@
-import { setUser, clearUser, getUser } from '../core/auth.js';
-import { config } from '../config/config.js';
-import { lsGetAll, lsSet } from '../storage/localStorage.js';
+import { api } from '../core/api.js';
+import { clearSession, getSession, setSession, updateSessionUser } from '../core/session.js';
 
-// ── Mock implementation ──────────────────────────────────────────────────────
-
-function mockLogin(email, password) {
-  const users = lsGetAll('users');
-  const user = users.find((u) => u.email === email && u.password === password);
-
-  if (!user) {
-    throw new Error('Invalid email or password');
-  }
-
-  const { password: _pw, ...safeUser } = user;
-  setUser(safeUser);
-  return safeUser;
-}
-
-function mockRegister({ firstName, lastName, email, password }) {
-  const users = lsGetAll('users');
-
-  if (users.find((u) => u.email === email)) {
-    throw new Error('An account with this email already exists');
-  }
-
-  const newUser = {
-    id: 'u' + Date.now(),
-    email,
-    password,
-    firstName,
-    lastName,
-    address: { street: '', houseNumber: '', zipCode: '' },
-  };
-
-  users.push(newUser);
-  lsSet('users', users);
-
-  const { password: _pw, ...safeUser } = newUser;
-  setUser(safeUser);
-  return safeUser;
-}
-
-// ── Real API implementation ──────────────────────────────────────────────────
-
-async function apiLogin(email, password) {
-  const res = await fetch(`${config.API.auth}/auth/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+function sessionFrom(data) {
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    user: {
+      uid: data.user.uid,
+      email: data.user.email,
+      isAdmin: data.user.is_admin,
+      firstName: '',
+      lastName: '',
     },
-    body: JSON.stringify({ email, password }),
-  });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(data.detail || data.message || 'Invalid credentials');
-  }
-
-  const authUser = {
-    uid: data.user.uid,
-    email: data.user.email,
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
   };
-
-  setUser(authUser);
-
-  return authUser;
 }
 
-async function apiRegister({ firstName, lastName, email, password }) {
-  const res = await fetch(`${config.API.auth}/auth/signup`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      first_name: firstName,
-      last_name: lastName,
-      email,
-      password,
-    }),
-  });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(data.detail || data.message || 'Registration failed');
+/** Load first/last name from the users service into the session (best effort). */
+export async function loadProfile() {
+  try {
+    const profile = await api('users', '/me', { auth: true });
+    updateSessionUser({ firstName: profile.first_name, lastName: profile.last_name });
+  } catch {
+    // The profile is created asynchronously after signup; the names are optional UI sugar.
   }
-
-  return apiLogin(email, password);
 }
-
-// ── Public API ───────────────────────────────────────────────────────────────
 
 export async function login(email, password) {
-  return config.MOCK.auth ? mockLogin(email, password) : apiLogin(email, password);
+  const data = await api('auth', '/login', { method: 'POST', body: { email, password } });
+  setSession(sessionFrom(data));
+  await loadProfile();
+  return getSession().user;
 }
 
-export async function register(data) {
-  return config.MOCK.auth ? mockRegister(data) : apiRegister(data);
+export async function register({ firstName, lastName, email, password }) {
+  await api('auth', '/signup', {
+    method: 'POST',
+    body: { first_name: firstName, last_name: lastName, email, password },
+  });
+  const user = await login(email, password);
+  if (!user.firstName) updateSessionUser({ firstName, lastName });
+  return getSession().user;
 }
 
 export function logout() {
-  clearUser();
+  clearSession();
 }
 
-export function getCurrentUser() {
-  return getUser();
+export async function changePassword(currentPassword, newPassword) {
+  await api('auth', '/me/password', {
+    method: 'POST',
+    auth: true,
+    body: { current_password: currentPassword, new_password: newPassword },
+  });
 }

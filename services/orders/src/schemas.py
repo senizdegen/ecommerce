@@ -1,30 +1,39 @@
-from pydantic import BaseModel
 import uuid
 from decimal import Decimal
-from datetime import datetime
-from typing import List
+
+from pydantic import BaseModel, ConfigDict
+
+from .models import OrderStatus
+from .timeutils import UTCDateTime
 
 
-class OrderItemModel(BaseModel):
+class OrderItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     uid: uuid.UUID
     order_uid: uuid.UUID
     product_uid: uuid.UUID
+    product_name: str
     quantity: int
     price_snapshot: Decimal
-    product_name: str
-    created_at: datetime
+    created_at: UTCDateTime
 
-class OrderModel(BaseModel):
+
+class OrderResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     uid: uuid.UUID
     user_uid: uuid.UUID
+    status: OrderStatus
     total_amount: Decimal
-    status: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+
 
 class OrderWithItemsResponse(BaseModel):
-    order: OrderModel
-    items: List[OrderItemModel]
+    order: OrderResponse
+    items: list[OrderItemResponse]
+
 
 class StatusUpdateRequest(BaseModel):
-    status: str
+    status: OrderStatus

@@ -1,0 +1,199 @@
+# Local development stack. Host ports live in the 18000 range to avoid clashes.
+#
+#   Storefront          http://localhost:18100
+#   Admin panel         http://localhost:18101   (admin@example.com / admin12345)
+#   API docs            http://localhost:18001/docs  (auth)    18002 users   18003 products
+#                       18004 inventory   18005 cart   18006 orders   18007 feed
+#   RabbitMQ UI         http://localhost:18073  (guest / guest)
+#   MinIO console       http://localhost:18091  (minioadmin / minioadmin)
+#   Postgres            localhost:18032         (postgres / postgres)
+#
+# Start:  docker compose up -d --build
+# Stop:   docker compose down        (add -v to wipe all data)
+#
+# Secrets below are for local development only.
+
+name: ecommerce
+
+x-common-env: &common-env
+  CORS_ORIGINS: http://localhost:18100,http://localhost:18101,http://localhost:5173,http://localhost:3000,http://localhost:3001
+  SQL_ECHO: "false"
+
+x-jwt: &jwt
+  JWT_SECRET: local-dev-only-jwt-secret-please-change-in-production
+  JWT_ALGORITHM: HS256
+
+x-rabbit: &rabbit
+  RABBIT_URL: amqp://guest:guest@rabbitmq:5672/
+
+x-internal: &internal
+  INTERNAL_API_KEY: local-dev-internal-key-change-me
+
+x-healthcheck: &healthcheck
+  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 20s
+
+x-backend: &backend
+  restart: on-failure
+  healthcheck: *healthcheck
+  depends_on:
+    postgres:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+
+x-frontend-api: &frontend-api
+  VITE_API_AUTH: http://localhost:18001/api/v1/auth
+  VITE_API_USERS: http://localhost:18002/api/v1/users
+  VITE_API_PRODUCTS: http://localhost:18003/api/v1/products
+  VITE_API_INVENTORY: http://localhost:18004/api/v1/inventory
+  VITE_API_CART: http://localhost:18005/api/v1/cart
+  VITE_API_ORDERS: http://localhost:18006/api/v1/orders
+  VITE_API_FEED: http://localhost:18007/api/v1/feed
+
+services:
+  # ---------------- infrastructure ----------------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "18032:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports:
+      - "18072:5672"
+      - "18073:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - miniodata:/data
+    ports:
+      - "18090:9000"
+      - "18091:9001"
+
+  # ---------------- backend services ----------------
+  auth:
+    <<: *backend
+    build: ./services/auth
+    environment:
+      <<: [*common-env, *jwt, *rabbit]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/auth_db
+      ADMIN_EMAIL: admin@example.com
+      ADMIN_PASSWORD: admin12345
+    ports:
+      - "18001:8000"
+
+  users:
+    <<: *backend
+    build: ./services/users
+    environment:
+      <<: [*common-env, *jwt, *rabbit]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/users_db
+    ports:
+      - "18002:8000"
+
+  products:
+    <<: *backend
+    build: ./services/products
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      <<: [*common-env, *jwt, *rabbit]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/products_db
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: products
+      MINIO_PUBLIC_URL: http://localhost:18090
+    ports:
+      - "18003:8000"
+
+  inventory:
+    <<: *backend
+    build: ./services/inventory
+    environment:
+      <<: [*common-env, *jwt, *rabbit, *internal]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/inventory_db
+    ports:
+      - "18004:8000"
+
+  cart:
+    <<: *backend
+    build: ./services/cart
+    environment:
+      <<: [*common-env, *jwt, *rabbit]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/cart_db
+      INVENTORY_SERVICE_URL: http://inventory:8000/api/v1/inventory
+    ports:
+      - "18005:8000"
+
+  orders:
+    <<: *backend
+    build: ./services/orders
+    environment:
+      <<: [*common-env, *jwt, *internal]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/orders_db
+      CART_SERVICE_URL: http://cart:8000/api/v1/cart
+      INVENTORY_SERVICE_URL: http://inventory:8000/api/v1/inventory
+      PRODUCT_SERVICE_URL: http://products:8000/api/v1/products
+    ports:
+      - "18006:8000"
+
+  feed:
+    <<: *backend
+    build: ./services/feed
+    environment:
+      <<: [*common-env, *rabbit]
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/feed_db
+    ports:
+      - "18007:8000"
+
+  # ---------------- frontends ----------------
+  storefront:
+    build:
+      context: ./ecommerce-frontend
+      dockerfile: ../docker/frontend.Dockerfile
+      args: *frontend-api
+    ports:
+      - "18100:80"
+
+  admin:
+    build:
+      context: ./ecommerce-frontend-admin
+      dockerfile: ../docker/frontend.Dockerfile
+      args: *frontend-api
+    ports:
+      - "18101:80"
+
+volumes:
+  pgdata:
+  miniodata:

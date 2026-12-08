@@ -1,145 +1,117 @@
-from fastapi import APIRouter, HTTPException, status, Depends, Request
-from fastapi.responses import JSONResponse
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlmodel.ext.asyncio.session import AsyncSession
+
 from .database import get_session
-from .schemas import UserCreateModel, AuthUserModel, UserLoginModel, UserUpdateModel
+from .models import AuthUser
+from .schemas import (
+    AccountResponse,
+    AdminUserUpdate,
+    ChangePasswordRequest,
+    LoginRequest,
+    RefreshRequest,
+    SignupRequest,
+    TokenResponse,
+)
+from .security import (
+    CurrentUser,
+    decode_token,
+    get_current_user,
+    require_admin,
+    unauthorized,
+    user_from_payload,
+)
 from .service import AuthService
-from .utils import verify_password, create_access_token, decode_token
-from .dependencies import AccessTokenBearer, AdminBearer
+from .tokens import create_access_token, create_refresh_token
 
-auth_router = APIRouter()
-auth_service = AuthService()
-access_token_bearer = AccessTokenBearer()
-admin_bearer = AdminBearer()
+router = APIRouter()
 
 
-@auth_router.post("/signup", status_code=status.HTTP_201_CREATED)
-async def register_user(
-    user_data: UserCreateModel,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-):
-    email = user_data.email
-    user_exists = await auth_service.user_exists(email, session)
-    if user_exists:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User with provided email already exists",
-        )
-    new_user = await auth_service.create_user(user_data, session)
-    await request.app.state.rabbit.publish_user_created({
-        "uid": str(new_user.uid),
-        "first_name": user_data.first_name,
-        "last_name": user_data.last_name,
-        "email": new_user.email,
-        "is_admin": new_user.is_admin,
-    })
-    return {
-        "message": "User created successfully",
-        "user": {
-            "uid": str(new_user.uid),
-            "email": new_user.email,
-        },
-    }
+def get_service(request: Request, session: AsyncSession = Depends(get_session)) -> AuthService:
+    return AuthService(session, request.app.state.events)
 
 
-@auth_router.post("/login")
-async def login_user(
-    login_data: UserLoginModel,
-    session: AsyncSession = Depends(get_session)
-):
-    email = login_data.email
-    password = login_data.password
-    user = await auth_service.get_user_by_email(email, session)
-    if user is not None:
-        password_valid = verify_password(password, user.password_hash)
-        if password_valid:
-            access_token = create_access_token(
-                user_data={
-                    "email": email,
-                    "user_uid": str(user.uid),
-                    "is_admin": user.is_admin,  # добавить в токен
-                }
-            )
-            refresh_token = create_access_token(
-                user_data={
-                    "email": email,
-                    "user_uid": str(user.uid),
-                    "is_admin": user.is_admin,
-                },
-                refresh=True
-            )
-            return JSONResponse(content={
-                "message": "Login is successfull",
-                "access_token": access_token,
-                "refresh_token": refresh_token,
-                "user": {"uid": str(user.uid), "email": user.email},
-            })
-    raise HTTPException(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        detail="Invalid credentials"
+def issue_tokens(user: AuthUser) -> TokenResponse:
+    return TokenResponse(
+        access_token=create_access_token(user),
+        refresh_token=create_refresh_token(user),
+        user=AccountResponse.model_validate(user),
     )
 
 
-@auth_router.patch("/{user_uid}", response_model=AuthUserModel)
-async def update_user(
-    user_uid: str,
-    update_data: UserUpdateModel,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-    token_details: dict = Depends(access_token_bearer),
+@router.post("/signup", response_model=AccountResponse, status_code=status.HTTP_201_CREATED)
+async def signup(data: SignupRequest, service: AuthService = Depends(get_service)):
+    return await service.register(data)
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(data: LoginRequest, service: AuthService = Depends(get_service)):
+    user = await service.authenticate(data.email, data.password)
+    return issue_tokens(user)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+async def refresh(data: RefreshRequest, service: AuthService = Depends(get_service)):
+    claims = user_from_payload(decode_token(data.refresh_token, "refresh"))
+    # Reload the account so deleted users are rejected and role changes take effect.
+    user = await service.get_by_uid(claims.uid)
+    if user is None:
+        raise unauthorized("Account no longer exists")
+    return issue_tokens(user)
+
+
+@router.get("/me", response_model=AccountResponse)
+async def me(
+    current: CurrentUser = Depends(get_current_user),
+    service: AuthService = Depends(get_service),
 ):
-    # юзер может менять только себя, админ — любого
-    current_uid = token_details["user"]["user_uid"]
-    is_admin = token_details["user"].get("is_admin", False)
+    return await service.get_or_404(current.uid)
 
-    if current_uid != user_uid and not is_admin:
+
+@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    data: ChangePasswordRequest,
+    current: CurrentUser = Depends(get_current_user),
+    service: AuthService = Depends(get_service),
+):
+    user = await service.get_or_404(current.uid)
+    await service.change_password(user, data.current_password, data.new_password)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch("/users/{user_uid}", response_model=AccountResponse)
+async def admin_update_user(
+    user_uid: uuid.UUID,
+    data: AdminUserUpdate,
+    admin: CurrentUser = Depends(require_admin),
+    service: AuthService = Depends(get_service),
+):
+    if user_uid == admin.uid and data.is_admin is False:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only update your own account"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot remove your own admin rights",
         )
-
-    updated_user = await auth_service.update_user(user_uid, update_data, session)
-    if updated_user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-
-    await request.app.state.rabbit.publish_user_updated({
-        "uid": str(updated_user.uid),
-        "email": updated_user.email,
-        "is_admin": updated_user.is_admin,
-    })
-
-    return updated_user
+    user = await service.get_or_404(user_uid)
+    return await service.admin_update(user, data)
 
 
-@auth_router.delete("/{user_uid}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/users/{user_uid}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_user(
-    user_uid: str,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
-    token_details: dict = Depends(access_token_bearer),
+    user_uid: uuid.UUID,
+    current: CurrentUser = Depends(get_current_user),
+    service: AuthService = Depends(get_service),
 ):
-    current_uid = token_details["user"]["user_uid"]
-    is_admin = token_details["user"].get("is_admin", False)
-
-    if current_uid != user_uid and not is_admin:
+    if user_uid != current.uid and not current.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only delete your own account"
+            detail="You can only delete your own account",
         )
-
-    result = await auth_service.delete_user(user_uid, session)
-    if result is None:
+    if user_uid == current.uid and current.is_admin:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Admins cannot delete their own account",
         )
-
-    await request.app.state.rabbit.publish_user_deleted({
-        "uid": user_uid
-    })
-
-    return {}
+    user = await service.get_or_404(user_uid)
+    await service.delete(user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -1,7 +1,8 @@
-import { getCurrentUser } from '../services/authService.js';
-import { getUserById, updateUser, changePassword } from '../services/userService.js';
+import { getMyProfile, updateMyProfile } from '../services/userService.js';
+import { changePassword } from '../services/authService.js';
+import { getUser } from '../core/session.js';
 import { showToast } from '../components/toast.js';
-import { config } from '../config/config.js';
+import { formatDate } from '../lib/format.js';
 
 export const template = `
   <div class="min-h-screen bg-gray-50">
@@ -41,8 +42,8 @@ export const template = `
                 <input type="email" id="profile-email" class="w-full bg-gray-100 border border-gray-200 rounded-lg px-4 py-2.5 text-sm outline-none text-gray-400 cursor-not-allowed" readonly />
               </div>
               <div>
-                <label class="block text-xs font-medium text-gray-500 mb-1.5 uppercase tracking-wide">Address</label>
-                <input type="text" id="profile-street" class="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-2.5 text-sm outline-none focus:ring-2 focus:ring-red-300 focus:border-transparent transition" placeholder="Street address" />
+                <label class="block text-xs font-medium text-gray-500 mb-1.5 uppercase tracking-wide">Member Since</label>
+                <input type="text" id="profile-since" class="w-full bg-gray-100 border border-gray-200 rounded-lg px-4 py-2.5 text-sm outline-none text-gray-400 cursor-not-allowed" readonly />
               </div>
             </div>
             <div class="flex flex-wrap justify-end gap-3 mt-auto pt-2">
@@ -85,74 +86,76 @@ export const template = `
 `;
 
 export async function init() {
-  const authUser = getCurrentUser();
-  if (!authUser) return;
+  const $ = (id) => document.getElementById(id);
+  const sessionUser = getUser();
+  let profile = {
+    firstName: sessionUser?.firstName ?? '',
+    lastName: sessionUser?.lastName ?? '',
+    email: sessionUser?.email ?? '',
+    createdAt: null,
+  };
 
-  const userId = authUser.uid || authUser.id;
-  let user = authUser;
-  if (!config.USE_MOCK) {
-    const profile = await getUserById(userId);
-    if (profile) user = { ...authUser, firstName: profile.firstName, lastName: profile.lastName };
+  function show() {
+    const displayName = [profile.firstName, profile.lastName].filter(Boolean).join(' ') || profile.email;
+    $('profile-avatar').textContent = (displayName || '?').charAt(0).toUpperCase();
+    $('profile-display-name').textContent = displayName;
+    $('profile-display-email').textContent = profile.email;
+    $('profile-firstname').value = profile.firstName;
+    $('profile-lastname').value = profile.lastName;
+    $('profile-email').value = profile.email;
+    $('profile-since').value = formatDate(profile.createdAt);
   }
 
-  const addr = user.address || {};
-  const displayName = [user.firstName, user.lastName].filter(Boolean).join(' ') || user.email || 'Account';
+  show();
+  try {
+    profile = await getMyProfile();
+    show();
+  } catch (error) {
+    if (error.status !== 401) showToast('Could not load your profile', 'error');
+  }
 
-  // Populate header
-  const avatar = document.getElementById('profile-avatar');
-  if (avatar) avatar.textContent = displayName.charAt(0).toUpperCase();
-  const nameEl = document.getElementById('profile-display-name');
-  if (nameEl) nameEl.textContent = displayName;
-  const emailEl = document.getElementById('profile-display-email');
-  if (emailEl) emailEl.textContent = user.email || '';
+  $('cancel-btn').addEventListener('click', show);
 
-  // Populate form fields
-  document.getElementById('profile-firstname').value = user.firstName || '';
-  document.getElementById('profile-lastname').value = user.lastName || '';
-  document.getElementById('profile-email').value = user.email || '';
-  document.getElementById('profile-street').value = addr.street || '';
-
-  document.getElementById('cancel-btn').addEventListener('click', () => {
-    document.getElementById('profile-form').reset();
-    document.getElementById('profile-firstname').value = user.firstName || '';
-    document.getElementById('profile-lastname').value = user.lastName || '';
-    document.getElementById('profile-email').value = user.email || '';
-    document.getElementById('profile-street').value = addr.street || '';
-  });
-
-  document.getElementById('profile-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const firstName = document.getElementById('profile-firstname').value.trim();
-    const lastName = document.getElementById('profile-lastname').value.trim();
-    const street = document.getElementById('profile-street').value.trim();
-
-    if (!firstName) { showToast('First name cannot be empty', 'error'); return; }
-    if (!lastName) { showToast('Last name cannot be empty', 'error'); return; }
-
+  $('profile-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const firstName = $('profile-firstname').value.trim();
+    const lastName = $('profile-lastname').value.trim();
+    if (!firstName || !lastName) {
+      showToast('First and last name are required', 'error');
+      return;
+    }
+    const button = event.target.querySelector('button[type="submit"]');
+    button.disabled = true;
     try {
-      await updateUser(userId, { firstName, lastName, address: { street, houseNumber: addr.houseNumber || '', zipCode: addr.zipCode || '' } });
-      showToast('Profile updated successfully', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
+      profile = await updateMyProfile({ firstName, lastName });
+      show();
+      showToast('Profile updated', 'success');
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      button.disabled = false;
     }
   });
 
-  document.getElementById('password-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const oldPass = document.getElementById('old-password').value;
-    const newPass = document.getElementById('new-password').value;
-    const confirmPass = document.getElementById('confirm-password').value;
+  $('password-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const current = $('old-password').value;
+    const next = $('new-password').value;
+    const confirm = $('confirm-password').value;
+    if (!current) return showToast('Enter your current password', 'error');
+    if (next.length < 6) return showToast('New password must be at least 6 characters', 'error');
+    if (next !== confirm) return showToast('Passwords do not match', 'error');
 
-    if (!oldPass) { showToast('Enter your current password', 'error'); return; }
-    if (!newPass || newPass.length < 6) { showToast('New password must be at least 6 characters', 'error'); return; }
-    if (newPass !== confirmPass) { showToast('Passwords do not match', 'error'); return; }
-
+    const button = event.target.querySelector('button[type="submit"]');
+    button.disabled = true;
     try {
-      changePassword(userId, oldPass, newPass);
-      document.getElementById('password-form').reset();
-      showToast('Password updated successfully', 'success');
-    } catch (err) {
-      showToast(err.message, 'error');
+      await changePassword(current, next);
+      event.target.reset();
+      showToast('Password updated', 'success');
+    } catch (error) {
+      showToast(error.message, 'error');
+    } finally {
+      button.disabled = false;
     }
   });
 }

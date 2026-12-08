@@ -1,34 +1,65 @@
-from fastapi import FastAPI
-from .routes import inventory_router
+import logging
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from .rabbit_consumer import ProductCreatedConsumer
-from .config import Config
-import uvicorn
+from typing import Any
 
-consumer = ProductCreatedConsumer()
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .config import settings
+from .database import SessionLocal
+from .messaging import EventConsumer, EventPublisher
+from .routes import internal, router
+from .service import InventoryService
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+API_VERSION = "v1"
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await consumer.connect()
-    await consumer.consume()
-    app.state.rabbit_consumer = consumer
+    events = EventPublisher(settings.RABBIT_URL, "inventory_events")
+    await events.connect()
+    app.state.events = events
+
+    def handle(method: str) -> Callable[[dict[str, Any]], Awaitable[None]]:
+        async def handler(payload: dict[str, Any]) -> None:
+            async with SessionLocal() as session:
+                await getattr(InventoryService(session, events), method)(payload)
+
+        return handler
+
+    consumer = EventConsumer(
+        settings.RABBIT_URL,
+        "inventory_product_created_queue",
+        {
+            ("product_events", "product.created"): handle("on_product_created"),
+            ("product_events", "product.deleted"): handle("on_product_deleted"),
+        },
+    )
+    await consumer.start()
     try:
         yield
     finally:
         await consumer.close()
+        await events.close()
 
-version = "v1"
 
-app = FastAPI(
-    title="Inventory Service",
-    description="A REST API for an inventory web service",
-    version=version,
-    lifespan=lifespan
+app = FastAPI(title="Inventory Service", version=API_VERSION, lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-app.include_router(inventory_router, prefix=f"/api/{version}/inventory", tags=["inventory"])
+prefix = f"/api/{API_VERSION}/inventory"
+app.include_router(internal, prefix=f"{prefix}/internal", tags=["internal"])
+app.include_router(router, prefix=prefix, tags=["inventory"])
 
-port = Config.PORT
 
-if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
+@app.get("/health", tags=["health"])
+async def health():
+    return {"status": "ok"}

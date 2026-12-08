@@ -1,12 +1,21 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    PORT: str
-    DATABASE_URL: str
-    RABBIT_URL: str
-
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    DATABASE_URL: str
+    RABBIT_URL: str
+    JWT_SECRET: str = Field(min_length=32)
+    JWT_ALGORITHM: str = "HS256"
+    INTERNAL_API_KEY: str = Field(min_length=16)
+    CORS_ORIGINS: str = "*"
+    SQL_ECHO: bool = False
 
-Config = Settings()
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+
+settings = Settings()

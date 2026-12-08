@@ -1,26 +1,27 @@
-from pydantic import BaseModel, Field
-from uuid import UUID
+import uuid
 
+from pydantic import BaseModel, ConfigDict, Field
 
-class InventoryCreate(BaseModel):
-    product_uid: UUID
-    available_quantity: int = Field(ge=0)
-
-
-class StockUpdate(BaseModel):
-    product_uid: UUID
-    quantity: int = Field(gt=0)
-
-
-class ReserveRequest(BaseModel):
-    product_uid: UUID
-    quantity: int = Field(gt=0)
+from .timeutils import UTCDateTime
 
 
 class InventoryResponse(BaseModel):
-    product_uid: UUID
+    model_config = ConfigDict(from_attributes=True)
+
+    product_uid: uuid.UUID
     available_quantity: int
     reserved_quantity: int
+    updated_at: UTCDateTime
 
-    class Config:
-        from_attributes = True
+
+class StockItem(BaseModel):
+    product_uid: uuid.UUID
+    quantity: int = Field(gt=0, le=1_000_000)
+
+
+class StockBatch(BaseModel):
+    items: list[StockItem] = Field(min_length=1, max_length=200)
+
+
+class StockSet(BaseModel):
+    available_quantity: int = Field(ge=0, le=1_000_000)

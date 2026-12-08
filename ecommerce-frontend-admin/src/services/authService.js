@@ -1,59 +1,29 @@
-import { setUser, clearUser, getUser } from '../core/auth.js';
-import { config } from '../config/config.js';
-import { mockAdminUsers } from '../storage/mockData.js';
+import { api, ApiError } from '../core/api.js';
+import { setSession, clearSession, getSession } from '../core/session.js';
 
+/** Sign in; only admin accounts may use this panel. */
 export async function login(email, password) {
-  if (config.MOCK.auth) {
-    const admin = mockAdminUsers.find(
-      (u) => u.email === email && u.password === password
-    );
+  const data = await api('auth', '/login', { method: 'POST', body: { email, password } });
+  if (!data.user.is_admin) throw new ApiError(403, 'This account does not have admin access.');
 
-    if (!admin) {
-      throw new Error('Invalid credentials');
-    }
-
-    const userToStore = {
-      uid: admin.id,
-      email: admin.email,
-      access_token: 'mock-access-token',
-      refresh_token: 'mock-refresh-token',
-      role: 'admin',
-    };
-
-    setUser(userToStore);
-    return userToStore;
-  }
-
-  const res = await fetch(`${config.API.auth}/auth/login`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ email, password }),
+  setSession({
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    user: { uid: data.user.uid, email: data.user.email, isAdmin: true, firstName: '', lastName: '' },
   });
 
-  const data = await res.json().catch(() => null);
-
-  if (!res.ok) {
-    throw new Error(data?.detail || data?.message || 'Invalid credentials');
+  // Names live in the users service; the panel works without them.
+  try {
+    const profile = await api('users', '/me', { auth: true });
+    const session = getSession();
+    if (session) {
+      setSession({ ...session, user: { ...session.user, firstName: profile.first_name, lastName: profile.last_name } });
+    }
+  } catch {
+    /* keep the session; the sidebar falls back to the email */
   }
-
-  const userToStore = {
-    uid: data.user.uid,
-    email: data.user.email,
-    access_token: data.access_token,
-    refresh_token: data.refresh_token,
-    role: 'admin',
-  };
-
-  setUser(userToStore);
-  return userToStore;
 }
 
 export function logout() {
-  clearUser();
-}
-
-export function getCurrentUser() {
-  return getUser();
+  clearSession();
 }

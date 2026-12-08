@@ -29,6 +29,39 @@ The project focuses on:
 
 ---
 
+## 🚀 Running Locally
+
+Everything (7 services, PostgreSQL, RabbitMQ, MinIO and both frontends) runs with Docker Compose:
+
+```bash
+docker compose up -d --build
+```
+
+| What | URL |
+|------|-----|
+| Storefront | http://localhost:18100 |
+| Admin panel | http://localhost:18101 — `admin@example.com` / `admin12345` |
+| Auth / Users / Products / Inventory / Cart / Orders / Feed API | http://localhost:18001 … 18007 (Swagger at `/docs`) |
+| RabbitMQ management | http://localhost:18073 (`guest` / `guest`) |
+| MinIO console | http://localhost:18091 (`minioadmin` / `minioadmin`) |
+| PostgreSQL | `localhost:18032` (`postgres` / `postgres`) |
+
+The admin account is created on first start from `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `compose.yaml`.
+All secrets in `compose.yaml` are for local development only.
+
+### End-to-end tests
+
+With the stack running:
+
+```bash
+python scripts/e2e_test.py
+```
+
+The script uses only the Python standard library and checks every flow across the services:
+sign-up, token refresh, catalog, stock, cart, checkout, order status changes and access rules.
+
+---
+
 ## 🧩 Services
 
 The system consists of the following services:
@@ -90,6 +123,19 @@ Example product creation flow:
 3. **Inventory Service** consumes the event and creates inventory for the product
 4. **Feed Service** consumes the same event and updates its read model
 5. Frontend reads product data from **Feed Service**
+
+Events published:
+
+| Exchange | Routing keys | Consumers |
+|----------|--------------|-----------|
+| `user_events` | `user.created`, `user.updated`, `user.deleted` | Users |
+| `product_events` | `product.created`, `product.updated`, `product.deleted` | Inventory, Cart, Feed |
+| `inventory_events` | `inventory.updated` | Feed |
+
+Checkout is synchronous: **Orders** reads the cart, reserves stock in **Inventory**
+(all-or-nothing) and stores the order with price snapshots. Order statuses move
+`PENDING → PAID → SHIPPED → DELIVERED`; a `PENDING` or `PAID` order can be `CANCELLED`, which returns its stock.
+Service-to-service calls to inventory are protected by an internal API key.
 
 ---
 

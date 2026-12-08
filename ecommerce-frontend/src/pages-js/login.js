@@ -1,6 +1,15 @@
 import { login, register } from '../services/authService.js';
 import { navigate } from '../core/router.js';
+import { isLoggedIn } from '../core/session.js';
+import { loadCart } from '../services/cartService.js';
 import { showToast } from '../components/toast.js';
+
+/** Only follow in-app redirects ("/cart"), never arbitrary URLs. */
+function safeRedirect(value) {
+  return typeof value === 'string' && value.startsWith('/') && !value.startsWith('//') && !value.startsWith('/login')
+    ? value
+    : '/';
+}
 
 export const template = `
   <div class="flex min-h-[calc(100vh-12rem)] items-center justify-center">
@@ -18,7 +27,6 @@ export const template = `
             </div>
             <div class="flex items-center justify-between pt-1">
               <button type="submit" class="bg-red-500 hover:bg-red-600 text-white px-10 py-3 rounded text-sm font-medium transition-colors">Log In</button>
-              <button type="button" id="forgot-link" class="text-red-500 text-sm hover:underline">Forget Password?</button>
             </div>
             <p class="text-sm text-center text-gray-500 pt-1">
               Don't have an account?
@@ -59,7 +67,24 @@ export const template = `
   </div>
 `;
 
-export function init() {
+export function init(params = {}) {
+  const redirectTo = safeRedirect(params.redirect);
+  if (isLoggedIn()) {
+    navigate(redirectTo);
+    return;
+  }
+
+  const setBusy = (form, busy) => {
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = busy;
+    button.classList.toggle('opacity-60', busy);
+  };
+  const finish = async (message) => {
+    showToast(message, 'success');
+    await loadCart().catch(() => {});
+    navigate(redirectTo);
+  };
+
   const loginPanel = document.getElementById('login-panel');
   const registerPanel = document.getElementById('register-panel');
   document.getElementById('go-register').addEventListener('click', () => {
@@ -70,21 +95,19 @@ export function init() {
     registerPanel.classList.add('hidden');
     loginPanel.classList.remove('hidden');
   });
-  document.getElementById('forgot-link').addEventListener('click', () => {
-    showToast('Password reset not available in demo mode', 'info');
-  });
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = document.getElementById('login-email').value.trim();
     const password = document.getElementById('login-password').value;
     if (!email) { showToast('Please enter your email', 'error'); return; }
     if (!password) { showToast('Please enter your password', 'error'); return; }
+    setBusy(e.target, true);
     try {
       await login(email, password);
-      showToast('Welcome back!', 'success');
-      navigate('/');
+      await finish('Welcome back!');
     } catch (err) {
       showToast(err.message, 'error');
+      setBusy(e.target, false);
     }
   });
   document.getElementById('register-form').addEventListener('submit', async (e) => {
@@ -96,15 +119,16 @@ export function init() {
     const confirm = document.getElementById('reg-confirm').value;
     if (!firstName) { showToast('Please enter your first name', 'error'); return; }
     if (!lastName) { showToast('Please enter your last name', 'error'); return; }
-    if (!email || !email.includes('@')) { showToast('Please enter a valid email', 'error'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { showToast('Please enter a valid email', 'error'); return; }
     if (!password || password.length < 6) { showToast('Password must be at least 6 characters', 'error'); return; }
     if (password !== confirm) { showToast('Passwords do not match', 'error'); return; }
+    setBusy(e.target, true);
     try {
       await register({ firstName, lastName, email, password });
-      showToast('Account created! Welcome!', 'success');
-      navigate('/');
+      await finish('Account created! Welcome!');
     } catch (err) {
       showToast(err.message, 'error');
+      setBusy(e.target, false);
     }
   });
 }

@@ -1,99 +1,63 @@
-from fastapi import APIRouter, status, HTTPException, Depends
-from typing import List
-from .schemas import UserProfileModel, UserProfileUpdateModel
-from .service import UserService
-from .database import get_session
-from sqlalchemy.ext.asyncio import AsyncSession
 import uuid
-from .dependencies import AccessTokenBearer, AdminBearer
 
-users_router = APIRouter()
-user_service = UserService()
-access_token_bearer = AccessTokenBearer()
-admin_bearer = AdminBearer()
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from .database import get_session
+from .schemas import ProfileUpdate, UserProfileResponse
+from .security import CurrentUser, get_current_user, require_admin
+from .service import UserService
+
+router = APIRouter()
 
 
-@users_router.get("/", response_model=List[UserProfileModel])
-async def get_users(
-    session: AsyncSession = Depends(get_session),
-    token_details=Depends(admin_bearer),  # только админ
+def get_service(session: AsyncSession = Depends(get_session)) -> UserService:
+    return UserService(session)
+
+
+@router.get("/", response_model=list[UserProfileResponse])
+async def list_users(
+    _: CurrentUser = Depends(require_admin),
+    service: UserService = Depends(get_service),
 ):
-    return await user_service.get_users(session)
+    return await service.list_profiles()
 
 
-@users_router.get("/{user_uid}", response_model=UserProfileModel)
+@router.get("/me", response_model=UserProfileResponse)
+async def get_my_profile(
+    current: CurrentUser = Depends(get_current_user),
+    service: UserService = Depends(get_service),
+):
+    return await service.get_or_404(current.uid)
+
+
+@router.patch("/me", response_model=UserProfileResponse)
+async def update_my_profile(
+    data: ProfileUpdate,
+    current: CurrentUser = Depends(get_current_user),
+    service: UserService = Depends(get_service),
+):
+    profile = await service.get_or_404(current.uid)
+    return await service.update(profile, data)
+
+
+@router.get("/{user_uid}", response_model=UserProfileResponse)
 async def get_user(
-    user_uid: str,
-    session: AsyncSession = Depends(get_session),
-    token_details=Depends(access_token_bearer),
+    user_uid: uuid.UUID,
+    current: CurrentUser = Depends(get_current_user),
+    service: UserService = Depends(get_service),
 ):
-    try:
-        uuid.UUID(user_uid)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid user uid was provided",
-        )
-    user_profile = await user_service.get_user_by_uid(user_uid, session)
-    if user_profile is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User with provided uid not found",
-        )
-    return user_profile
+    if user_uid != current.uid and not current.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    return await service.get_or_404(user_uid)
 
 
-@users_router.patch("/{user_uid}", response_model=UserProfileModel)
+@router.patch("/{user_uid}", response_model=UserProfileResponse)
 async def update_user(
-    user_uid: str,
-    update_data: UserProfileUpdateModel,
-    session: AsyncSession = Depends(get_session),
-    token_details=Depends(access_token_bearer),
+    user_uid: uuid.UUID,
+    data: ProfileUpdate,
+    _: CurrentUser = Depends(require_admin),
+    service: UserService = Depends(get_service),
 ):
-    current_uid = token_details["user"]["user_uid"]
-    is_admin = token_details["user"].get("is_admin", False)
-
-    if current_uid != user_uid and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only update your own profile"
-        )
-
-    # is_admin поле может менять только админ
-    if update_data.is_admin is not None and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only admins can change admin status"
-        )
-
-    updated = await user_service.update_user(user_uid, update_data, session)
-    if updated is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    return updated
-
-
-@users_router.delete("/{user_uid}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_user(
-    user_uid: str,
-    session: AsyncSession = Depends(get_session),
-    token_details=Depends(access_token_bearer),
-):
-    current_uid = token_details["user"]["user_uid"]
-    is_admin = token_details["user"].get("is_admin", False)
-
-    if current_uid != user_uid and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only delete your own account"
-        )
-
-    result = await user_service.delete_user(user_uid, session)
-    if result is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found"
-        )
-    return {}
+    profile = await service.get_or_404(user_uid)
+    return await service.update(profile, data)

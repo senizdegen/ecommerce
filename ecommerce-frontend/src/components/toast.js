@@ -1,3 +1,5 @@
+import { escapeHtml } from '../lib/format.js';
+
 const CONFIGS = {
   success: {
     icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>`,
@@ -48,7 +50,7 @@ export function showToast(message, type = 'info') {
 
   toast.innerHTML = `
     <div style="width:34px;height:34px;border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0;" class="${c.iconClass}">${c.icon}</div>
-    <p style="font-size:13px;font-weight:500;color:#1f2937;flex:1;line-height:1.4;">${message}</p>
+    <p style="font-size:13px;font-weight:500;color:#1f2937;flex:1;line-height:1.4;">${escapeHtml(message)}</p>
     <button aria-label="Dismiss" style="flex-shrink:0;background:none;border:none;cursor:pointer;padding:2px;color:#d1d5db;display:flex;align-items:center;border-radius:6px;transition:color 0.15s;" onmouseover="this.style.color='#6b7280'" onmouseout="this.style.color='#d1d5db'">
       <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"/></svg>
     </button>

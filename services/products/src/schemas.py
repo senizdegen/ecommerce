@@ -1,49 +1,56 @@
-from pydantic import BaseModel
 import uuid
-from datetime import datetime
 from decimal import Decimal
-from typing import Optional
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .timeutils import UTCDateTime
 
 
-class CategoryModel(BaseModel):
+class CategoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     uid: uuid.UUID
     name: str
-    description: Optional[str] = None
+    description: str | None = None
 
 
-class ProductModel(BaseModel):
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Must not be blank")
+        return value
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Must not be blank")
+        return value
+
+
+class ProductResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     uid: uuid.UUID
     name: str
     description: str
     price: Decimal
-    image_url: Optional[str] = None
-    category_uid: Optional[uuid.UUID] = None
-    category: Optional[CategoryModel] = None
-    created_at: datetime
-    updated_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class ProductCreateModel(BaseModel):
-    name: str
-    description: str
-    price: Decimal
-    available_quantity: int
-    category_uid: Optional[uuid.UUID] = None
-
-
-class ProductUpdateModel(BaseModel):
-    name: str
-    description: str
-    price: Decimal
-    category_uid: Optional[uuid.UUID] = None
-
-class CategoryModel(BaseModel):
-    uid: uuid.UUID
-    name: str
-    description: Optional[str] = None
-
-    class Config:
-        from_attributes = True
+    image_url: str | None = None
+    category_uid: uuid.UUID | None = None
+    category: CategoryResponse | None = None
+    created_at: UTCDateTime
+    updated_at: UTCDateTime

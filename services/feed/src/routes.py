@@ -1,33 +1,46 @@
-from fastapi import APIRouter, Depends, status, HTTPException, Query
-from sqlalchemy.ext.asyncio import AsyncSession
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from .database import get_session
+from .schemas import FeedCategoryResponse, FeedProductResponse
 from .service import FeedService
-from .schemas import FeedProductModel, CategoryModel
-from typing import List, Optional
 
-feed_router = APIRouter()
-feed_service = FeedService()
+router = APIRouter()
 
 
-@feed_router.get("/categories", response_model=List[CategoryModel])
-async def get_categories(session: AsyncSession = Depends(get_session)):
-    return await feed_service.get_categories(session)
+def get_service(session: AsyncSession = Depends(get_session)) -> FeedService:
+    return FeedService(session)
 
 
-@feed_router.get("/products", response_model=List[FeedProductModel])
-async def get_all_products(
-    category_uid: Optional[str] = Query(None),
-    session: AsyncSession = Depends(get_session)
+def parse_ids(ids: str | None) -> list[uuid.UUID] | None:
+    if ids is None:
+        return None
+    try:
+        return [uuid.UUID(part) for part in ids.split(",") if part.strip()]
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid product id in ids")
+
+
+@router.get("/categories", response_model=list[FeedCategoryResponse])
+async def list_categories(service: FeedService = Depends(get_service)):
+    return await service.list_categories()
+
+
+@router.get("/products", response_model=list[FeedProductResponse])
+async def list_products(
+    q: str | None = Query(default=None, max_length=100, description="Search in name and description"),
+    category_uid: uuid.UUID | None = None,
+    ids: str | None = Query(default=None, description="Comma-separated product ids"),
+    service: FeedService = Depends(get_service),
 ):
-    return await feed_service.get_all(session, category_uid=category_uid)
+    return await service.list_products(query=q, category_uid=category_uid, ids=parse_ids(ids))
 
 
-@feed_router.get("/products/{product_uid}", response_model=FeedProductModel)
-async def get_product(
-    product_uid: str,
-    session: AsyncSession = Depends(get_session)
-):
-    result = await feed_service.get_one_by_uid(product_uid, session)
-    if result:
-        return result
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product with provided uid not found")
+@router.get("/products/{product_uid}", response_model=FeedProductResponse)
+async def get_product(product_uid: uuid.UUID, service: FeedService = Depends(get_service)):
+    product = await service.get_product(product_uid)
+    if product is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Product not found")
+    return product

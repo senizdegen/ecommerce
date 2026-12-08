@@ -1,6 +1,7 @@
-import { getOrders } from '../services/orderService.js';
-import { getCurrentUser } from '../services/authService.js';
+import { getOrders, cancelOrder } from '../services/orderService.js';
 import { orderCard } from '../components/orderCard.js';
+import { showModal } from '../components/modal.js';
+import { showToast } from '../components/toast.js';
 
 export const template = `
   <div class="min-h-screen bg-gray-50">
@@ -23,19 +24,32 @@ export const template = `
 
 export async function init() {
   const list = document.getElementById('orders-list');
-  const user = getCurrentUser();
 
-  if (!user) {
-    list.innerHTML = `
-      <div class="bg-white rounded-2xl border border-gray-100 shadow-sm p-8 text-center">
-        <p class="text-gray-500 mb-4">Please sign in to view your orders.</p>
-        <a href="#/login" class="inline-flex items-center gap-2 bg-red-500 hover:bg-red-600 text-white px-6 py-2.5 rounded-xl text-sm font-semibold transition-colors">
-          Sign In
-        </a>
-      </div>`;
-    return;
-  }
+  // Cancel buttons live inside the order cards; one delegated listener handles them.
+  list.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-action="cancel-order"]');
+    if (!button) return;
+    showModal({
+      title: 'Cancel this order?',
+      body: 'The reserved items will be released. This cannot be undone.',
+      confirmLabel: 'Cancel order',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await cancelOrder(button.dataset.orderUid);
+          showToast('Order cancelled', 'info');
+          await renderOrders(list);
+        } catch (error) {
+          showToast(error.message, 'error');
+        }
+      },
+    });
+  });
 
+  await renderOrders(list);
+}
+
+async function renderOrders(list) {
   list.innerHTML = `
     <div class="space-y-3">
       ${[...Array(3)].map(() => `<div class="h-20 rounded-2xl bg-gray-100 animate-pulse"></div>`).join('')}
@@ -63,13 +77,8 @@ export async function init() {
       return;
     }
 
-    const sorted = [...orders].sort((a, b) => {
-      const dateA = new Date(a.createdAt || 0);
-      const dateB = new Date(b.createdAt || 0);
-      return dateB - dateA;
-    });
-
-    list.innerHTML = `<div class="space-y-3">${sorted.map(o => orderCard(o)).join('')}</div>`;
+    // The API returns newest first.
+    list.innerHTML = `<div class="space-y-3">${orders.map(orderCard).join('')}</div>`;
   } catch (err) {
     list.innerHTML = `
       <div class="bg-white rounded-2xl border border-red-100 shadow-sm p-6 text-center">
